@@ -130,7 +130,7 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
       return;
     }
     if (my !== player.gen) return;
-    if (!blob) {
+    if (!blob || !blob.size) {
       fail(id, new Error('missing audio'));
       return;
     }

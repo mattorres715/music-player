@@ -502,7 +502,7 @@ input[type="range"].seek::-moz-range-progress { height: 4px; background: var(--r
 input[type="range"].seek::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; }
 .vol input[type="range"] { accent-color: #fff; }
 
-#sheet { position: fixed; inset: 0; z-index: 60; }
+#sheet { position: fixed; inset: 0; z-index: 90; }
 .backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.6); }
 .sheet {
   position: absolute; left: 0; right: 0; bottom: 0;
@@ -542,6 +542,12 @@ input[type="range"].seek::-moz-range-thumb { width: 14px; height: 14px; border: 
   padding: 0 12px; font-size: 16px;
 }
 .sheet-actions { display: flex; gap: 8px; justify-content: flex-end; padding: 0 20px 12px; }
+.report-summary { padding: 0 20px; color: #ddd; line-height: 1.45; }
+.report-summary p { margin: 0 0 8px; }
+.report-list { max-height: min(48dvh, 440px); overflow: auto; margin: 4px 0 12px; border-top: 1px solid rgba(255,255,255,.08); }
+.report-row { padding: 10px 20px; }
+.report-row .path { font-size: 13px; word-break: break-word; }
+.report-row .why { font-size: 12px; color: var(--dim); margin-top: 2px; }
 
 #overlay {
   position: fixed; inset: 0; z-index: 70;

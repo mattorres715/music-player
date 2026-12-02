@@ -91,13 +91,3 @@ export function searchLibrary(index, query) {
   };
 }
 
-export function fileIdentity(file) {
-  const rel = file.webkitRelativePath || file.name || '';
-  return `${rel}\u0000${file.size || 0}`;
-}
-
-export function isAudioFile(file) {
-  const name = file.name || '';
-  if (file.type && file.type.startsWith('audio/')) return true;
-  return /\.(mp3|m4a|mp4|aac|ogg|oga|opus|wav|flac|webm|alac|aiff|aif)$/i.test(name);
-}

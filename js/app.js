@@ -1,7 +1,11 @@
 import { APP_VERSION } from './version.js';
 import { readMetadata } from './id3.js';
 import * as db from './db.js';
-import { albumKeyOf, buildIndex, fileIdentity, isAudioFile, norm, searchLibrary } from './library.js';
+import { albumKeyOf, buildIndex, norm, searchLibrary } from './library.js';
+import {
+  decideAudio, describeIOError, fileIdentity, folderOf, folderStats, looksDRMProtected,
+  mergeFileLists, relativePath, walkDirectoryHandle, walkEntries,
+} from './files.js';
 import { createPlayer } from './player.js';
 import { createVirtual } from './virtual.js';
 
@@ -546,6 +550,7 @@ function renderSettings() {
       <p class="s">This site is using ${formatBytes(S.storage.usage)} of ${quota}.</p>
       <p class="s">${S.persisted ? 'Persistent storage is on, so the browser should keep this library.' : 'Persistent storage is off. The browser may clear this library when space is low.'}</p>
       ${S.persisted ? '' : '<button class="pill" data-act="persist">Keep music on this device</button>'}
+      ${S.lastReport ? '<button class="pill" data-act="import-report">Last import details</button>' : ''}
     </section>
     <section>
       <h2>Library</h2>
@@ -602,7 +607,7 @@ function openAddSheet() {
   openSheet(`<h3 class="sheet-title">Add music</h3>
     <button class="rowbtn" data-act="add-files">${ic('i-add')} Audio files</button>
     <button class="rowbtn" data-act="add-folder">${ic('i-folder')} Folder</button>
-    <p class="sheet-note">Files are copied into this app and play with no network. You can also drop a folder or files onto the page.</p>`);
+    <p class="sheet-note">The audio is copied into this app, including nested folders when the phone shares them, and stays after you close it. You can also drop a folder onto the page.</p>`);
 }
 
 function openSongMenu(id) {
@@ -1048,14 +1053,8 @@ async function wipeLibrary() {
   toast('Library cleared');
 }
 
-function mimeOf(file) {
-  if (file.type && (file.type.startsWith('audio/') || file.type === 'video/mp4')) return file.type.startsWith('audio/') ? file.type : 'audio/mp4';
-  const ext = (String(file.name || '').match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase();
-  return {
-    mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac',
-    ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav',
-    flac: 'audio/flac', webm: 'audio/webm', aiff: 'audio/aiff', aif: 'audio/aiff',
-  }[ext] || 'audio/mpeg';
+function mimeFor(file) {
+  return decideAudio(file).mime || 'application/octet-stream';
 }
 
 async function hashArt(bytes) {
@@ -1072,21 +1071,23 @@ async function hashArt(bytes) {
 function showImport(total) {
   const overlay = $('overlay');
   overlay.hidden = false;
-  overlay.innerHTML = `<div class="modal" role="dialog" aria-label="Import progress"><h3>Adding music</h3>
+  overlay.innerHTML = `<div class="modal" role="dialog" aria-label="Import progress"><h3>Copying music into the app</h3>
     <p id="imp-name" class="s"></p><div class="bar"><div id="imp-bar"></div></div>
-    <p id="imp-count"></p><button class="pill" data-act="cancel-import">Cancel</button></div>`;
-  paintImport(0, total, '');
+    <p id="imp-count"></p><p id="imp-tally" class="s"></p><button class="pill" data-act="cancel-import">Cancel</button></div>`;
+  paintImport(0, total, '', 0, 0);
 }
 
-function paintImport(done, total, name) {
+function paintImport(done, total, name, added, failed) {
   const bar = $('imp-bar');
   const label = $('imp-count');
   const file = $('imp-name');
+  const tally = $('imp-tally');
   if (!bar) return;
   const pct = total ? Math.round((done / total) * 100) : 0;
   bar.style.width = `${pct}%`;
-  if (label) label.textContent = `${done} of ${total}`;
+  if (label) label.textContent = total ? `${done} of ${total}` : 'Looking through folders…';
   if (file) file.textContent = name || '';
+  if (tally) tally.textContent = `Saved ${added} · couldn’t add ${failed}`;
 }
 
 function hideImport() {
@@ -1094,64 +1095,118 @@ function hideImport() {
   $('overlay').innerHTML = '';
 }
 
-async function importFiles(fileList) {
-  const files = [...fileList].filter(isAudioFile);
-  if (!files.length) { toast('No audio files found'); return; }
-  if (importing) { toast('Still adding music'); return; }
+function openImportReport(report) {
+  S.lastReport = report;
+  const rows = report.problems.map((item) => `<div class="report-row"><div class="path">${esc(item.path)}</div><div class="why">${esc(item.reason)}</div></div>`).join('');
+  const folderLine = report.directory
+    ? (report.nested
+      ? `Looked through ${report.folderCount} folder${report.folderCount === 1 ? '' : 's'}, including nested ones.`
+      : 'This pick didn’t include any subfolders. Android’s folder picker sometimes shares only the top folder. Music walks every nested folder the browser actually hands over — pick the parent folder again, or pick each genre folder.')
+    : '';
+  openSheet(`<h3 class="sheet-title">Import</h3>
+    <div class="report-summary">
+      <p>Added ${report.added} song${report.added === 1 ? '' : 's'}.</p>
+      <p>${report.problems.length} file${report.problems.length === 1 ? '' : 's'} couldn’t be added.</p>
+      ${report.skipped ? `<p>${report.skipped} already in the library.</p>` : ''}
+      ${folderLine ? `<p>${esc(folderLine)}</p>` : ''}
+      ${report.canceled ? '<p>Import was canceled before the end.</p>' : ''}
+    </div>
+    ${rows ? `<div class="report-list" id="import-report">${rows}</div>` : ''}
+    <div class="sheet-actions"><button class="pill solid sm" data-act="close-sheet">Done</button></div>`);
+}
+
+async function copyAudioBytes(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!bytes.byteLength) {
+    const err = new Error('empty');
+    err.name = 'EmptyFileError';
+    throw err;
+  }
+  return bytes;
+}
+
+async function importFiles(fileList, { directory = false } = {}) {
+  const files = [...fileList];
+  if (!files.length) { toast('No files found'); return null; }
+  if (importing) { toast('Still adding music'); return null; }
   importing = true;
   S.cancelImport = false;
+  const stats = folderStats(files);
   showImport(files.length);
-  db.persistStorage().then((ok) => { S.persisted = ok || S.persisted; });
   let added = 0;
   let skipped = 0;
-  let failed = 0;
+  const problems = [];
+  let quotaHit = false;
   try {
     for (let i = 0; i < files.length; i++) {
       if (S.cancelImport) break;
       const file = files[i];
-      paintImport(i, files.length, file.name);
+      const path = relativePath(file);
+      paintImport(i, files.length, path, added, problems.length);
       await new Promise((resolve) => setTimeout(resolve, 0));
-      const identity = fileIdentity(file);
-      if (fileKeys.has(identity)) { skipped += 1; continue; }
+      const decision = decideAudio(file);
+      if (!decision.accept) {
+        problems.push({ path, reason: decision.reason });
+        continue;
+      }
       try {
-        const meta = await readMetadata(file);
+        const bytes = await copyAudioBytes(file);
+        if (looksDRMProtected(bytes, path.split('.').pop().toLowerCase())) {
+          problems.push({ path, reason: 'This file is DRM-protected, so Chrome can’t play it.' });
+          continue;
+        }
+        const identity = fileIdentity(file, bytes.byteLength);
+        if (fileKeys.has(identity)) { skipped += 1; continue; }
+        const typed = new File([bytes], file.name || path.split('/').pop() || 'audio', {
+          type: decision.mime,
+          lastModified: file.lastModified || Date.now(),
+        });
+        try { Object.defineProperty(typed, 'webkitRelativePath', { value: path }); } catch { /* ignore */ }
+        const meta = await readMetadata(typed);
         const id = crypto.randomUUID();
         let artKey = '';
         if (meta.art?.data?.length) {
-          const bytes = meta.art.data;
-          artKey = await hashArt(bytes);
+          const artBytes = meta.art.data;
+          artKey = await hashArt(artBytes);
           if (!artKeySet.has(artKey)) {
-            await db.putArt({ key: artKey, blob: new Blob([bytes], { type: meta.art.mime || 'image/jpeg' }), mime: meta.art.mime || 'image/jpeg' });
+            await db.putArt({ key: artKey, blob: new Blob([artBytes], { type: meta.art.mime || 'image/jpeg' }), mime: meta.art.mime || 'image/jpeg' });
             artKeySet.add(artKey);
           }
         }
-        const blob = file.type ? file : new Blob([file], { type: mimeOf(file) });
+        const audioBlob = new Blob([bytes], { type: decision.mime });
         const song = {
           id,
-          title: meta.title.slice(0, 300),
-          artist: (meta.artist || 'Unknown artist').slice(0, 300),
-          album: (meta.album || 'Unknown album').slice(0, 300),
-          albumArtist: (meta.albumArtist || '').slice(0, 300),
+          title: String(meta.title || file.name || 'Unknown').slice(0, 300),
+          artist: String(meta.artist || 'Unknown artist').slice(0, 300),
+          album: String(meta.album || folderOf(file) || 'Unknown album').slice(0, 300),
+          albumArtist: String(meta.albumArtist || '').slice(0, 300),
           track: meta.track || 0,
           disc: meta.disc || 0,
           year: meta.year || '',
-          filename: file.name,
+          filename: file.name || path,
+          path,
           fileKey: identity,
-          mime: mimeOf(file),
-          size: file.size || 0,
+          mime: decision.mime,
+          size: bytes.byteLength,
           addedAt: Date.now(),
           artKey,
           duration: 0,
         };
-        await db.putSongAndAudio(song, blob);
+        await db.putSongAndAudio(song, audioBlob);
+        const stored = await db.getAudio(id);
+        if (!stored || stored.size !== audioBlob.size || stored instanceof File) {
+          await db.deleteAudio(id).catch(() => {});
+          await db.deleteSong(id).catch(() => {});
+          throw new Error('empty copy');
+        }
         songs.push(song);
         fileKeys.add(identity);
         added += 1;
       } catch (err) {
-        console.error(err);
-        failed += 1;
+        console.error(path, err);
+        problems.push({ path, reason: describeIOError(err) });
         if (err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message || ''))) {
-          toast('Storage is full');
+          quotaHit = true;
           break;
         }
       }
@@ -1163,37 +1218,42 @@ async function importFiles(fileList) {
   reindex();
   picksStamp = -1;
   showView({ scroll: false });
-  const parts = [`Added ${added} song${added === 1 ? '' : 's'}`];
-  if (skipped) parts.push(`${skipped} already in the library`);
-  if (failed) parts.push(`${failed} failed`);
-  if (S.cancelImport) parts.push('import canceled');
-  toast(parts.join(' · '));
-  refreshStorage();
+  await refreshStorage();
+  const report = {
+    added,
+    skipped,
+    problems,
+    canceled: S.cancelImport,
+    quotaHit,
+    directory,
+    nested: stats.nestedFiles > 0,
+    folderCount: stats.folderCount,
+  };
+  const bits = [`Added ${added} song${added === 1 ? '' : 's'}`];
+  if (problems.length) bits.push(`${problems.length} couldn’t be added`);
+  if (skipped) bits.push(`${skipped} already in the library`);
+  toast(bits.join(' · '));
+  if (problems.length || (directory && !stats.nestedFiles)) openImportReport(report);
+  return report;
 }
 
 async function collectDropped(dt) {
   const items = [...(dt.items || [])];
   const entries = items.map((item) => (item.webkitGetAsEntry ? item.webkitGetAsEntry() : null)).filter(Boolean);
   if (!entries.length) return [...(dt.files || [])];
-  const out = [];
-  async function walk(entry, path) {
-    if (entry.isFile) {
-      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-      try { Object.defineProperty(file, 'webkitRelativePath', { value: path + file.name }); } catch { /* ignore */ }
-      out.push(file);
-    } else if (entry.isDirectory) {
-      const reader = entry.createReader();
-      const all = [];
-      let batch = [];
-      do {
-        batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
-        all.push(...batch);
-      } while (batch.length);
-      for (const child of all) await walk(child, `${path}${entry.name}/`);
-    }
+  const walked = await walkEntries(entries);
+  return mergeFileLists(walked, [...(dt.files || [])]);
+}
+
+async function filesFromDirectoryInput(input) {
+  const listed = [...(input.files || [])];
+  const entries = input.webkitEntries ? [...input.webkitEntries] : [];
+  let walked = [];
+  if (entries.length) {
+    try { walked = await walkEntries(entries); } catch (err) { console.warn('folder walk failed', err); }
   }
-  for (const entry of entries) await walk(entry, '');
-  return out;
+  input.value = '';
+  return mergeFileLists(walked, listed);
 }
 
 async function ensureLiked() {
@@ -1226,8 +1286,9 @@ document.body.addEventListener('click', (event) => {
   const id = button.dataset.id;
   if (act === 'tab') tabTo(button.dataset.tab);
   else if (act === 'add') openAddSheet();
-  else if (act === 'add-files') { closeSheet(); fileInput.click(); }
-  else if (act === 'add-folder') { closeSheet(); dirInput.click(); }
+  else if (act === 'add-files') { db.persistStorage(); closeSheet(); fileInput.click(); }
+  else if (act === 'add-folder') { db.persistStorage(); closeSheet(); pickFolder(); }
+  else if (act === 'import-report' && S.lastReport) openImportReport(S.lastReport);
   else if (act === 'close-sheet') closeSheet();
   else if (act === 'cancel-import') S.cancelImport = true;
   else if (act === 'chip' || act === 'see') {
@@ -1343,15 +1404,31 @@ $('np-vol').addEventListener('input', (event) => {
   maybeSave(true);
 });
 
+async function pickFolder() {
+  if (typeof window.showDirectoryPicker === 'function') {
+    try {
+      const handle = await window.showDirectoryPicker({ mode: 'read', id: 'music-library' });
+      const files = await walkDirectoryHandle(handle);
+      if (files.length) await importFiles(files, { directory: true });
+      else toast('That folder is empty');
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      console.warn('directory picker failed', err);
+    }
+  }
+  dirInput.click();
+}
+
 fileInput.addEventListener('change', () => {
   const files = [...fileInput.files];
   fileInput.value = '';
-  if (files.length) importFiles(files);
+  if (files.length) importFiles(files, { directory: false });
 });
-dirInput.addEventListener('change', () => {
-  const files = [...dirInput.files];
-  dirInput.value = '';
-  if (files.length) importFiles(files);
+dirInput.addEventListener('change', async () => {
+  const files = await filesFromDirectoryInput(dirInput);
+  if (files.length) importFiles(files, { directory: true });
+  else toast('That folder has no files');
 });
 
 let dragDepth = 0;
@@ -1426,7 +1503,9 @@ async function init() {
     },
     onError: (id) => {
       const song = index.byId.get(id);
-      toast(`Can’t play ${song ? song.title : 'that file'}`);
+      toast(song
+        ? `Can’t play “${song.title}”. The copy in the app is missing, or Chrome can’t play this format.`
+        : 'Can’t play that file.');
     },
   });
   const saved = await db.getKV('player');
@@ -1445,6 +1524,8 @@ async function init() {
     get songs() { return songs; },
     get playlists() { return playlists; },
     get player() { return player; },
+    get lastReport() { return S.lastReport; },
+    importFiles,
   };
 }
 

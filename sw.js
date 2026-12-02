@@ -1,6 +1,6 @@
-// App-shell cache. Ship the next release as music-v2 (and js/version.js) so
+// App-shell cache. Ship the next release as music-v3 (and js/version.js) so
 // activate() drops this cache instead of mixing old and new files.
-const CACHE_NAME = 'music-v1';
+const CACHE_NAME = 'music-v2';
 
 const ASSETS = [
   './',
@@ -11,6 +11,7 @@ const ASSETS = [
   './js/id3.js',
   './js/db.js',
   './js/library.js',
+  './js/files.js',
   './js/virtual.js',
   './js/player.js',
   './js/app.js',
