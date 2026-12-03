@@ -47,15 +47,27 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     sessionToken: 0,
   };
 
+  let standby = document.createElement('audio');
+  standby.preload = 'auto';
+  standby.playsInline = true;
+  standby.setAttribute('playsinline', '');
+  standby.setAttribute('aria-hidden', 'true');
+  standby.style.cssText = 'position:fixed;width:0;height:0;opacity:0;pointer-events:none';
+  document.body.appendChild(standby);
+
   audio.preload = 'auto';
   audio.playsInline = true;
+  audio.setAttribute('playsinline', '');
+  let active = audio;
+
+  Object.defineProperty(player, 'media', { get() { return active; } });
 
   function emit(kind) {
     onChange(kind);
   }
 
   function clampTime(t) {
-    const d = audio.duration;
+    const d = active.duration;
     if (!Number.isFinite(t) || t < 0) return 0;
     if (Number.isFinite(d) && d > 0) return Math.min(t, Math.max(0, d - 0.05));
     return t;
@@ -63,13 +75,13 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
 
   function syncPosition() {
     if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
-    const d = audio.duration;
+    const d = active.duration;
     if (!Number.isFinite(d) || d <= 0) return;
     try {
       navigator.mediaSession.setPositionState({
         duration: d,
-        playbackRate: audio.playbackRate || 1,
-        position: Math.min(Math.max(0, audio.currentTime || 0), d),
+        playbackRate: active.playbackRate || 1,
+        position: Math.min(Math.max(0, active.currentTime || 0), d),
       });
     } catch {
       /* ignore racey position updates */
@@ -112,15 +124,123 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     }
   }
 
+  let prepared = null;
+  let prepareToken = 0;
+  let preparingId = null;
+
+  function upcomingId() {
+    if (!player.queue.length || player.repeat === 'one') return null;
+    if (player.index + 1 < player.queue.length) return player.queue[player.index + 1];
+    if (player.repeat === 'all' && player.queue.length > 1) return player.queue[0];
+    return null;
+  }
+
+  function clearStandby() {
+    if (prepared?.url) URL.revokeObjectURL(prepared.url);
+    prepared = null;
+    player.preparedId = null;
+    if (standby.dataset.blob) {
+      standby.removeAttribute('src');
+      delete standby.dataset.blob;
+      try { standby.load(); } catch { /* ignore */ }
+    }
+  }
+
+  async function prepareAhead() {
+    const id = upcomingId();
+    if (!id) {
+      prepareToken += 1;
+      preparingId = null;
+      clearStandby();
+      return;
+    }
+    if (prepared?.id === id && standby.dataset.blob === prepared.url) return;
+    if (preparingId === id) return;
+    const token = ++prepareToken;
+    preparingId = id;
+    let blob;
+    try { blob = await getAudio(id); } catch { return; }
+    finally { if (preparingId === id) preparingId = null; }
+    if (token !== prepareToken || upcomingId() !== id) return;
+    if (!blob || !blob.size) return;
+    const url = URL.createObjectURL(blob);
+    if (prepared?.url && prepared.url !== url) URL.revokeObjectURL(prepared.url);
+    prepared = { id, url };
+    player.preparedId = id;
+    standby.dataset.blob = url;
+    // Decode the next song now, while this one is still playing.
+    standby.src = url;
+  }
+
+  function engage(el, id, url, autoplay, my) {
+    const outgoing = active;
+    const previous = outgoing === el ? null : player.url;
+    el.volume = outgoing.volume;
+    el.loop = player.repeat === 'one';
+    if (el.dataset.blob !== url) el.src = url;
+    active = el;
+    if (outgoing !== el) standby = outgoing;
+    player.url = url;
+    player.currentId = id;
+    player.index = Math.max(0, player.queue.indexOf(id));
+    player.lastAdvance = outgoing === el ? 'direct' : 'prepared';
+    let started = Promise.resolve();
+    if (autoplay) {
+      try { started = el.play() || Promise.resolve(); } catch (err) { started = Promise.reject(err); }
+    }
+    if (outgoing !== el) {
+      try { outgoing.pause(); } catch { /* ignore */ }
+      outgoing.removeAttribute('src');
+      delete outgoing.dataset.blob;
+      try { outgoing.load(); } catch { /* ignore */ }
+    }
+    delete el.dataset.blob;
+    emit('track');
+    updateSession();
+    prepareAhead();
+    const finish = () => {
+      if (previous && previous !== url) URL.revokeObjectURL(previous);
+      prepareAhead();
+    };
+    if (!autoplay) {
+      player.playing = false;
+      emit('state');
+      finish();
+      return Promise.resolve();
+    }
+    return Promise.resolve(started).then(() => {
+      if (my != null && my !== player.gen) return;
+      player.failCount = 0;
+      finish();
+    }).catch((err) => {
+      if (my != null && my !== player.gen) return;
+      finish();
+      if (err && err.name === 'AbortError') return;
+      if (err && err.name === 'NotAllowedError') {
+        player.playing = false;
+        emit('state');
+        return;
+      }
+      fail(id, err);
+    });
+  }
+
   async function playIndex(i, autoplay = true) {
     if (!player.queue.length) return;
     if (i < 0) i = 0;
     if (i >= player.queue.length) i = player.queue.length - 1;
-    player.index = i;
     const id = player.queue[i];
     const my = ++player.gen;
+    player.index = i;
     player.currentId = id;
     emit('track');
+    if (prepared && prepared.id === id && standby.dataset.blob === prepared.url) {
+      const url = prepared.url;
+      prepared = null;
+      player.preparedId = null;
+      await engage(standby, id, url, autoplay, my);
+      return;
+    }
     let blob;
     try {
       blob = await getAudio(id);
@@ -134,21 +254,22 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
       fail(id, new Error('missing audio'));
       return;
     }
-    if (player.url) URL.revokeObjectURL(player.url);
-    player.url = URL.createObjectURL(blob);
+    const nextUrl = URL.createObjectURL(blob);
+    const previous = player.url;
+    player.url = nextUrl;
+    active.src = nextUrl;
     try {
       await new Promise((resolve, reject) => {
         let settled = false;
         const ok = () => { if (settled) return; settled = true; cleanup(); resolve(); };
-        const bad = () => { if (settled) return; settled = true; cleanup(); reject(audio.error || new Error('audio error')); };
+        const bad = () => { if (settled) return; settled = true; cleanup(); reject(active.error || new Error('audio error')); };
         const cleanup = () => {
-          audio.removeEventListener('loadedmetadata', ok);
-          audio.removeEventListener('error', bad);
+          active.removeEventListener('loadedmetadata', ok);
+          active.removeEventListener('error', bad);
         };
-        audio.addEventListener('loadedmetadata', ok);
-        audio.addEventListener('error', bad);
-        audio.src = player.url;
-        if (audio.readyState >= 1) ok();
+        active.addEventListener('loadedmetadata', ok);
+        active.addEventListener('error', bad);
+        if (active.readyState >= 1) ok();
       });
     } catch (err) {
       if (my !== player.gen) return;
@@ -156,20 +277,22 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
       return;
     }
     if (my !== player.gen) return;
-    if (Number.isFinite(audio.duration) && audio.duration > 0) onDuration(id, audio.duration);
+    if (Number.isFinite(active.duration) && active.duration > 0) onDuration(id, active.duration);
     if (player.pendingSeek) {
-      try { audio.currentTime = clampTime(player.pendingSeek); } catch { /* ignore */ }
+      try { active.currentTime = clampTime(player.pendingSeek); } catch { /* ignore */ }
       player.pendingSeek = 0;
     }
     updateSession();
+    prepareAhead();
     if (!autoplay) {
       player.playing = false;
       emit('state');
       return;
     }
     try {
-      await audio.play();
+      await active.play();
       player.failCount = 0;
+      if (previous && previous !== nextUrl) URL.revokeObjectURL(previous);
     } catch (err) {
       if (my !== player.gen) return;
       if (err && err.name === 'NotAllowedError') {
@@ -181,7 +304,34 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     }
   }
 
+  function playPreparedNext() {
+    if (player.repeat === 'one') {
+      try { active.currentTime = 0; } catch { /* ignore */ }
+      const started = active.play();
+      if (started && started.catch) started.catch(() => {});
+      player.lastAdvance = 'repeat';
+      return true;
+    }
+    const id = upcomingId();
+    if (!id) {
+      player.playing = false;
+      emit('state');
+      player.lastAdvance = 'end';
+      return true;
+    }
+    if (!prepared || prepared.id !== id || standby.dataset.blob !== prepared.url) return false;
+    const url = prepared.url;
+    const el = standby;
+    prepared = null;
+    player.preparedId = null;
+    player.gen += 1;
+    player.lastAdvance = 'prepared';
+    engage(el, id, url, true, player.gen);
+    return true;
+  }
+
   function fail(id, err) {
+    // A playback error must never delete the saved song or its file.
     onError(id, err);
     player.failCount += 1;
     if (player.failCount <= 6 && player.index < player.queue.length - 1) {
@@ -224,14 +374,14 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
 
   player.toggle = async () => {
     if (!player.currentId) return;
-    if (!audio.src) {
+    if (!active.src) {
       await playIndex(player.index);
       return;
     }
-    if (audio.paused) {
-      try { await audio.play(); } catch { /* gesture or decode */ }
+    if (active.paused) {
+      try { await active.play(); } catch { /* gesture or decode */ }
     } else {
-      audio.pause();
+      active.pause();
     }
   };
 
@@ -240,29 +390,29 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     if (player.index < player.queue.length - 1) playIndex(player.index + 1);
     else if (player.repeat === 'all') playIndex(0);
     else {
-      audio.pause();
-      try { audio.currentTime = 0; } catch { /* ignore */ }
+      active.pause();
+      try { active.currentTime = 0; } catch { /* ignore */ }
     }
   };
 
   player.prev = () => {
     if (!player.queue.length) return;
-    if ((audio.currentTime || 0) > 3) {
-      audio.currentTime = 0;
+    if ((active.currentTime || 0) > 3) {
+      active.currentTime = 0;
       return;
     }
     if (player.index > 0) playIndex(player.index - 1);
     else if (player.repeat === 'all') playIndex(player.queue.length - 1);
-    else audio.currentTime = 0;
+    else active.currentTime = 0;
   };
 
   player.seek = (t) => {
-    if (!audio.src && player.currentId) {
+    if (!active.src && player.currentId) {
       player.pendingSeek = t;
       playIndex(player.index);
       return;
     }
-    try { audio.currentTime = clampTime(t); } catch { /* ignore */ }
+    try { active.currentTime = clampTime(t); } catch { /* ignore */ }
     syncPosition();
     emit('time');
   };
@@ -276,11 +426,14 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     }
     rebuildQueue(cur);
     emit('queue');
+    prepareAhead();
   };
 
   player.cycleRepeat = () => {
     player.repeat = player.repeat === 'off' ? 'all' : player.repeat === 'all' ? 'one' : 'off';
-    audio.loop = player.repeat === 'one';
+    active.loop = player.repeat === 'one';
+    if (player.repeat === 'one') clearStandby();
+    else prepareAhead();
     emit('state');
   };
 
@@ -296,6 +449,7 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     const oi = player.order.indexOf(player.currentId);
     player.order.splice(oi < 0 ? player.order.length : oi + 1, 0, id);
     emit('queue');
+    prepareAhead();
   };
 
   player.enqueue = (id) => {
@@ -307,6 +461,7 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     if (!player.queue.includes(id)) player.queue.push(id);
     if (!player.order.includes(id)) player.order.push(id);
     emit('queue');
+    prepareAhead();
   };
 
   player.removeAt = (index) => {
@@ -317,6 +472,7 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     const oi = player.order.indexOf(id);
     if (oi >= 0) player.order.splice(oi, 1);
     emit('queue');
+    prepareAhead();
   };
 
   player.jump = (index) => {
@@ -345,8 +501,13 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
 
   player.clear = () => {
     player.gen += 1;
-    audio.pause();
-    audio.removeAttribute('src');
+    active.pause();
+    active.removeAttribute('src');
+    standby.pause();
+    standby.removeAttribute('src');
+    delete standby.dataset.blob;
+    try { active.load(); } catch { /* ignore */ }
+    clearStandby();
     if (player.url) URL.revokeObjectURL(player.url);
     player.url = null;
     player.queue = [];
@@ -359,7 +520,9 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
   };
 
   player.setVolume = (v) => {
-    audio.volume = Math.min(1, Math.max(0, v));
+    const vol = Math.min(1, Math.max(0, v));
+    active.volume = vol;
+    standby.volume = vol;
     emit('state');
   };
 
@@ -369,8 +532,8 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     index: player.index,
     shuffle: player.shuffle,
     repeat: player.repeat,
-    time: audio.currentTime || 0,
-    volume: audio.volume,
+    time: active.currentTime || 0,
+    volume: active.volume,
     currentId: player.currentId,
   });
 
@@ -385,41 +548,58 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     player.index = Math.max(0, player.queue.indexOf(data.currentId));
     player.shuffle = !!data.shuffle;
     player.repeat = data.repeat === 'all' || data.repeat === 'one' ? data.repeat : 'off';
-    audio.loop = player.repeat === 'one';
-    audio.volume = typeof data.volume === 'number' ? data.volume : 1;
+    active.loop = player.repeat === 'one';
+    active.volume = typeof data.volume === 'number' ? data.volume : 1;
+    standby.volume = active.volume;
     player.pendingSeek = data.time || 0;
     player.playing = false;
     emit('track');
   };
 
-  audio.addEventListener('play', () => {
-    player.playing = true;
-    syncPlaybackState();
-    emit('state');
-  });
-  audio.addEventListener('pause', () => {
-    player.playing = false;
-    syncPlaybackState();
-    emit('state');
-  });
-  audio.addEventListener('timeupdate', () => {
-    syncPosition();
-    emit('time');
-  });
-  audio.addEventListener('ended', () => {
-    if (player.repeat === 'one') return;
-    if (player.index < player.queue.length - 1) playIndex(player.index + 1);
-    else if (player.repeat === 'all' && player.queue.length) playIndex(0);
-    else {
-      player.playing = false;
+  function watch(el) {
+    el.addEventListener('play', () => {
+      if (el !== active) return;
+      player.playing = true;
+      syncPlaybackState();
       emit('state');
-    }
-  });
+    });
+    el.addEventListener('pause', () => {
+      if (el !== active) return;
+      player.playing = false;
+      syncPlaybackState();
+      emit('state');
+    });
+    el.addEventListener('timeupdate', () => {
+      if (el !== active) return;
+      syncPosition();
+      emit('time');
+    });
+    el.addEventListener('loadedmetadata', () => {
+      if (!Number.isFinite(el.duration) || el.duration <= 0) return;
+      if (el === active && player.currentId) onDuration(player.currentId, el.duration);
+      else if (el === standby && prepared?.id) onDuration(prepared.id, el.duration);
+    });
+    el.addEventListener('ended', () => {
+      if (el !== active) return;
+      // play() has to run in this turn. Waiting on storage first makes Android
+      // reject the next song, so playback stops after one track.
+      if (playPreparedNext()) return;
+      player.lastAdvance = 'fallback';
+      if (player.index < player.queue.length - 1) playIndex(player.index + 1);
+      else if (player.repeat === 'all' && player.queue.length) playIndex(0);
+      else {
+        player.playing = false;
+        emit('state');
+      }
+    });
+  }
+  watch(audio);
+  watch(standby);
 
   if ('mediaSession' in navigator) {
     setHandler('play', () => player.toggle());
-    setHandler('pause', () => audio.pause());
-    setHandler('stop', () => audio.pause());
+    setHandler('pause', () => active.pause());
+    setHandler('stop', () => active.pause());
     setHandler('previoustrack', () => player.prev());
     setHandler('nexttrack', () => player.next());
     setHandler('seekto', (d) => {
@@ -427,11 +607,11 @@ export function createPlayer({ audio, getSong, getAudio, getArt, onChange, onDur
     });
     setHandler('seekbackward', (d) => {
       const off = d && d.seekOffset ? d.seekOffset : 10;
-      player.seek((audio.currentTime || 0) - off);
+      player.seek((active.currentTime || 0) - off);
     });
     setHandler('seekforward', (d) => {
       const off = d && d.seekOffset ? d.seekOffset : 10;
-      player.seek((audio.currentTime || 0) + off);
+      player.seek((active.currentTime || 0) + off);
     });
   }
 

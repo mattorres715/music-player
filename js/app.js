@@ -1,5 +1,6 @@
 import { APP_VERSION } from './version.js';
 import { readMetadata } from './id3.js';
+import * as opfs from './opfs.js';
 import * as db from './db.js';
 import { albumKeyOf, buildIndex, norm, searchLibrary } from './library.js';
 import {
@@ -14,6 +15,9 @@ const main = $('main');
 const sticky = $('sticky');
 const view = $('view');
 const audio = $('player-audio');
+function mediaEl() {
+  return player?.media || audio;
+}
 const fileInput = $('file-input');
 const dirInput = $('dir-input');
 
@@ -28,6 +32,7 @@ const S = {
   virtual: null,
   storage: { usage: 0, quota: 0 },
   persisted: false,
+  libraryRestored: 0,
   cancelImport: false,
 };
 
@@ -368,10 +373,17 @@ function screenWidth() {
   return Math.round(window.visualViewport?.width || window.innerWidth || document.documentElement.clientWidth || 390);
 }
 
+function statusHtml() {
+  const parts = [];
+  if (S.libraryLoss) parts.push(`<p class="loss">${esc(S.libraryLoss)}</p>`);
+  if (S.libraryRestored) parts.push(`<p class="resume-note">Restored ${S.libraryRestored} songs from the file-storage copy. The song list in the database was empty.</p>`);
+  if (S.importNote) parts.push(`<p class="resume-note">Import stopped at ${S.importNote.done} of ${S.importNote.total}. Choose the same folder to continue. Songs already copied are skipped.</p>`);
+  if (!S.persisted && !S.libraryLoss) parts.push('<p class="loss">Persistent storage is off. Android can delete this music when the phone is low on space.</p>');
+  return parts.join('');
+}
+
 function renderHome() {
-  const resume = S.importNote
-    ? `<p class="resume-note">Import stopped at ${S.importNote.done} of ${S.importNote.total}. Choose the same folder to continue. Songs already copied are skipped.</p>`
-    : '';
+  const resume = statusHtml();
   if (!songs.length) { view.innerHTML = resume + emptyLibrary(); return; }
   const recent = index.recent.slice(0, 12);
   const picks = quickPicks().slice(0, screenWidth() >= 720 ? 12 : 8);
@@ -417,10 +429,11 @@ function renderExplore() {
 }
 
 function renderLibrary() {
-  if (!songs.length && S.chip !== 'playlists') { view.innerHTML = emptyLibrary(); return; }
+  const note = statusHtml();
+  if (!songs.length && S.chip !== 'playlists') { view.innerHTML = note + emptyLibrary(); return; }
   if (S.chip === 'songs') {
     const list = sortedSongs();
-    view.innerHTML = `<div class="page"><div class="sortbar">
+    view.innerHTML = `<div class="page">${note}<div class="sortbar">
         <button data-act="sort" data-sort="title" class="${S.songSort === 'title' ? 'on' : ''}">A–Z</button>
         <button data-act="sort" data-sort="artist" class="${S.songSort === 'artist' ? 'on' : ''}">Artist</button>
         <button data-act="sort" data-sort="recent" class="${S.songSort === 'recent' ? 'on' : ''}">Recent</button>
@@ -554,13 +567,18 @@ async function refreshStorage() {
 
 function renderSettings() {
   const bytes = songs.reduce((n, s) => n + (s.size || 0), 0);
-  const quota = S.storage.quota ? formatBytes(S.storage.quota) : 'the available space';
+  const quota = S.storage.quota || 0;
+  const usage = S.storage.usage || 0;
+  const free = quota > usage ? quota - usage : 0;
+  const pct = quota ? Math.round((100 * usage) / quota) : null;
+  const low = quota && (free < 200 * 1024 * 1024 || usage / quota > 0.9);
   view.innerHTML = `<div class="page settings">
     <section>
       <h2>Storage</h2>
-      <p>${songs.length} song${songs.length === 1 ? '' : 's'} · ${formatBytes(bytes)} in your library</p>
-      <p class="s">This site is using ${formatBytes(S.storage.usage)} of ${quota}.</p>
-      <p class="s">${S.persisted ? 'Persistent storage is on, so the browser should keep this library.' : 'Persistent storage is off. The browser may clear this library when space is low.'}</p>
+      <p>${songs.length} song${songs.length === 1 ? '' : 's'} · ${formatBytes(bytes)} of audio in the library</p>
+      <p class="s">Site storage: ${formatBytes(usage)}${quota ? ` of ${formatBytes(quota)} (${pct}% used)` : ''}. Free for this site: ${quota ? formatBytes(free) : 'unknown'}.</p>
+      <p class="${S.persisted ? 's' : 'loss'}">Persistent storage: ${S.persisted ? 'granted. The browser should keep this library.' : 'not granted. Android can delete the library when the phone is low on space.'}</p>
+      ${low ? '<p class="loss">Free space for this site is low. A large import can fail, and the browser may clear the library.</p>' : ''}
       ${S.persisted ? '' : '<button class="pill" data-act="persist">Keep music on this device</button>'}
       ${S.lastReport ? '<button class="pill" data-act="import-report">Last import details</button>' : ''}
     </section>
@@ -696,7 +714,7 @@ function paintPlayIcons() {
   rep.classList.toggle('one', player.repeat === 'one');
   rep.setAttribute('aria-label', player.repeat === 'one' ? 'Repeat one' : player.repeat === 'all' ? 'Repeat all' : 'Repeat off');
   const vol = $('np-vol');
-  if (document.activeElement !== vol) vol.value = String(Math.round(audio.volume * 100));
+  if (document.activeElement !== vol) vol.value = String(Math.round(mediaEl().volume * 100));
 }
 
 function paintLikeButtons() {
@@ -780,8 +798,8 @@ function paintMini() {
 }
 
 function paintProgress() {
-  const d = audio.duration;
-  const t = audio.currentTime || 0;
+  const d = mediaEl().duration;
+  const t = mediaEl().currentTime || 0;
   const ratio = Number.isFinite(d) && d > 0 ? Math.min(1, Math.max(0, t / d)) : 0;
   $('mini-bar').style.transform = `scaleX(${ratio})`;
   const seek = $('np-seek');
@@ -1014,6 +1032,7 @@ async function deleteSong(id) {
   if (!song) return;
   await player.removeSong(id);
   await db.deleteAudio(id);
+  await opfs.deleteTrack(id);
   await db.deleteSong(id);
   for (const pl of playlists) {
     const at = pl.songIds.indexOf(id);
@@ -1041,12 +1060,14 @@ async function deleteSong(id) {
   }
   toast('Removed from library');
   refreshStorage();
+  stampLibrary().catch(() => {});
 }
 
 async function wipeLibrary() {
   player.clear();
   closePlayer();
   await db.clearLibrary();
+  await opfs.wipeTracks();
   for (const url of artUrls.values()) URL.revokeObjectURL(url);
   artUrls.clear();
   glowCache.clear();
@@ -1062,6 +1083,7 @@ async function wipeLibrary() {
   showView({ scroll: true });
   paintMini();
   await refreshStorage();
+  await stampLibrary();
   toast('Library cleared');
 }
 
@@ -1149,6 +1171,17 @@ async function rememberImport(session) {
   try { await db.setKV('importSession', session); } catch { /* the songs themselves are the resume record */ }
 }
 
+async function stampLibrary() {
+  const est = await db.storageEstimate();
+  const persisted = await db.isPersisted();
+  S.storage = est;
+  S.persisted = persisted;
+  const stamp = { count: songs.length, persisted, usage: est.usage || 0, quota: est.quota || 0, at: Date.now() };
+  try { await db.setKV('libraryStamp', stamp); } catch { /* ignore */ }
+  try { await opfs.writeStamp(stamp); } catch { /* ignore */ }
+  try { await opfs.writeCatalog({ songs, playlists, at: stamp.at }); } catch { /* ignore */ }
+}
+
 function openImportReport(report) {
   S.lastReport = report;
   const rows = report.problems.map((item) => `<div class="report-row"><div class="path">${esc(item.path)}</div><div class="why">${esc(item.reason)}</div></div>`).join('');
@@ -1167,32 +1200,6 @@ function openImportReport(report) {
     </div>
     ${rows ? `<div class="report-list" id="import-report">${rows}</div>` : ''}
     <div class="sheet-actions"><button class="pill solid sm" data-act="close-sheet">Done</button></div>`);
-}
-
-function bytesAsFile(bytes, name, path, mime) {
-  return {
-    name,
-    size: bytes.byteLength,
-    type: mime,
-    webkitRelativePath: path,
-    slice(start, end) {
-      const from = start || 0;
-      const to = end == null ? bytes.byteLength : end;
-      const view = bytes.subarray(from, to);
-      const copy = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
-      return { arrayBuffer: async () => copy };
-    },
-  };
-}
-
-async function copyAudioBytes(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (!bytes.byteLength) {
-    const err = new Error('empty');
-    err.name = 'EmptyFileError';
-    throw err;
-  }
-  return bytes;
 }
 
 async function importFiles(fileList, { directory = false } = {}) {
@@ -1232,20 +1239,29 @@ async function importFiles(fileList, { directory = false } = {}) {
         continue;
       }
       try {
-        let bytes = await copyAudioBytes(file);
+        if (i % 12 === 0) {
+          const est = await db.storageEstimate();
+          S.storage = est;
+          if (est.quota && est.usage + (file.size || 0) > est.quota * 0.9) {
+            problems.push({ path, reason: 'Not enough free space left for this site. The songs already copied are kept.' });
+            quotaHit = true;
+            break;
+          }
+        }
         const ext = path.split('.').pop().toLowerCase();
-        if (looksDRMProtected(bytes, ext)) {
-          problems.push({ path, reason: 'This file is DRM-protected, so Chrome can’t play it.' });
-          bytes = null;
-          continue;
+        if (ext === 'm4a' || ext === 'm4b' || ext === 'm4p' || ext === 'mp4') {
+          const head = new Uint8Array(await file.slice(0, Math.min(file.size || 0, 512 * 1024)).arrayBuffer());
+          if (looksDRMProtected(head, ext)) {
+            problems.push({ path, reason: 'This file is DRM-protected, so Chrome can’t play it.' });
+            continue;
+          }
         }
-        const identity = fileResumeKey(file, bytes.byteLength);
-        if (fileKeys.has(identity)) {
+        const identity = fileResumeKey(file, file.size || 0);
+        if (file.size && fileKeys.has(identity)) {
           skipped += 1;
-          bytes = null;
           continue;
         }
-        const meta = await readMetadata(bytesAsFile(bytes, name, path, decision.mime));
+        const meta = await readMetadata(file);
         const id = crypto.randomUUID();
         let artKey = '';
         if (meta.art?.data?.length) {
@@ -1256,7 +1272,46 @@ async function importFiles(fileList, { directory = false } = {}) {
             artKeySet.add(artKey);
           }
         }
-        const audioBlob = new Blob([bytes], { type: decision.mime });
+        let storage = 'opfs';
+        let savedSize = 0;
+        if (await opfs.opfsAvailable()) {
+          savedSize = await opfs.writeTrack(id, file);
+          await db.putSong({
+            id,
+            title: '…',
+            artist: '',
+            album: '',
+            filename: name,
+            path,
+            fileKey: identity,
+            mime: decision.mime,
+            storage,
+            size: savedSize,
+            addedAt: Date.now(),
+            artKey,
+            duration: 0,
+          });
+        } else {
+          const copied = new Blob([await file.arrayBuffer()], { type: decision.mime });
+          savedSize = copied.size;
+          storage = 'idb';
+          await db.putSongAndAudio({
+            id,
+            title: '…',
+            artist: '',
+            album: '',
+            filename: name,
+            path,
+            fileKey: identity,
+            mime: decision.mime,
+            storage,
+            size: savedSize,
+            addedAt: Date.now(),
+            artKey,
+            duration: 0,
+          }, copied);
+        }
+        if (!savedSize) throw new Error('empty copy');
         const song = {
           id,
           title: String(meta.title || name).slice(0, 300),
@@ -1270,17 +1325,17 @@ async function importFiles(fileList, { directory = false } = {}) {
           path,
           fileKey: identity,
           mime: decision.mime,
-          size: bytes.byteLength,
+          storage,
+          size: savedSize,
           addedAt: Date.now(),
           artKey,
           duration: 0,
         };
-        await db.putSongAndAudio(song, audioBlob);
+        await db.putSong(song);
         songs.push(song);
         fileKeys.add(identity);
-        fileKeys.add(fileResumeKey(file, file.size || bytes.byteLength));
+        if (file.size && file.size !== savedSize) fileKeys.add(fileResumeKey(file, savedSize));
         added += 1;
-        bytes = null;
       } catch (err) {
         console.error(path, err);
         problems.push({ path, reason: describeIOError(err) });
@@ -1313,6 +1368,7 @@ async function importFiles(fileList, { directory = false } = {}) {
     failed: problems.length,
     at: Date.now(),
   });
+  await stampLibrary();
   showView({ scroll: false });
   await refreshStorage();
   const report = {
@@ -1359,6 +1415,51 @@ function noteFound(count, path) {
   const label = $('imp-count');
   if (name) name.textContent = path || '';
   if (label) label.textContent = `Found ${count} files`;
+}
+
+async function migrateIdbAudio() {
+  if (!await opfs.opfsAvailable()) return;
+  for (const song of songs.slice()) {
+    if (importing) return;
+    if (song.storage === 'opfs') continue;
+    let blob = null;
+    try { blob = await db.getAudio(song.id); } catch { continue; }
+    if (!blob || !blob.size) continue;
+    try {
+      const est = await db.storageEstimate();
+      if (est.quota && est.usage + blob.size > est.quota * 0.92) return;
+      await opfs.writeTrack(song.id, blob);
+      song.storage = 'opfs';
+      await db.putSong(song);
+      await db.deleteAudio(song.id);
+    } catch (err) {
+      console.warn('could not move audio into file storage', err);
+      return;
+    }
+  }
+}
+
+async function restoreFromCatalog() {
+  const catalog = await opfs.readCatalog();
+  if (!catalog?.songs?.length) return false;
+  let present = 0;
+  for (const song of catalog.songs.slice(0, 3)) {
+    try {
+      const file = await opfs.readTrack(song.id);
+      if (file?.size) present += 1;
+    } catch { /* that copy is gone */ }
+  }
+  if (!present) return false;
+  for (const song of catalog.songs) {
+    try { await db.putSong(song); } catch { /* keep going */ }
+  }
+  for (const pl of catalog.playlists || []) {
+    try { await db.putPlaylist(pl); } catch { /* keep going */ }
+  }
+  songs = await db.getAll('songs');
+  playlists = await db.getAll('playlists');
+  S.libraryRestored = songs.length;
+  return songs.length > 0;
 }
 
 async function ensureLiked() {
@@ -1488,8 +1589,8 @@ document.addEventListener('keydown', (event) => {
   if (event.code === 'Space') { event.preventDefault(); player.toggle(); }
   else if (event.key === 'n' || event.key === 'N') player.next();
   else if (event.key === 'p' || event.key === 'P') player.prev();
-  else if (S.npOpen && event.key === 'ArrowRight') { event.preventDefault(); player.seek((audio.currentTime || 0) + 5); }
-  else if (S.npOpen && event.key === 'ArrowLeft') { event.preventDefault(); player.seek((audio.currentTime || 0) - 5); }
+  else if (S.npOpen && event.key === 'ArrowRight') { event.preventDefault(); player.seek((mediaEl().currentTime || 0) + 5); }
+  else if (S.npOpen && event.key === 'ArrowLeft') { event.preventDefault(); player.seek((mediaEl().currentTime || 0) - 5); }
 });
 
 const seek = $('np-seek');
@@ -1498,7 +1599,7 @@ const endDrag = () => { delete seek.dataset.drag; };
 seek.addEventListener('pointerup', endDrag);
 seek.addEventListener('pointercancel', endDrag);
 seek.addEventListener('input', () => {
-  const d = audio.duration || 0;
+  const d = mediaEl().duration || 0;
   const t = (Number(seek.value) / 1000) * d;
   seek.style.setProperty('--pct', `${Number(seek.value) / 10}%`);
   $('np-cur').textContent = fmt(t);
@@ -1624,22 +1725,41 @@ async function init() {
     await db.openDb();
     songs = await db.getAll('songs');
     playlists = await db.getAll('playlists');
+    if (songs.length === 0) {
+      try { await restoreFromCatalog(); } catch (err) { console.warn('catalog restore failed', err); }
+    }
     await ensureLiked();
     reindex();
   } catch (err) {
     console.error(err);
     $('boot').hidden = true;
-    view.innerHTML = `<div class="empty"><h2>Storage unavailable</h2><p>Music saves your library with IndexedDB. Private windows sometimes block that.</p></div>`;
+    const reason = `The music database could not be opened (${err?.name || 'Error'}: ${err?.message || 'unknown'}). The app did not delete anything.`;
+    view.innerHTML = `<div class="empty"><h2>Library couldn’t be opened</h2><p class="loss">${esc(reason)}</p></div>`;
     return;
   }
   const savedImport = await db.getKV('importSession');
+  const idbStamp = await db.getKV('libraryStamp');
+  const fileStamp = await opfs.readStamp();
+  const remembered = Math.max(idbStamp?.count || 0, fileStamp?.count || 0);
+  if (songs.length === 0 && remembered > 0) {
+    const kept = idbStamp?.persisted || fileStamp?.persisted;
+    S.libraryLoss = kept
+      ? `This app had ${remembered} songs saved, and that list is empty now. The database opened, but the songs are gone. Music did not delete them.`
+      : `This app had ${remembered} songs saved, and the browser cleared them. Persistent storage was not granted, so Android can delete the library when the phone is low on space.`;
+  }
   if (savedImport?.active) S.importNote = { done: savedImport.done || 0, total: savedImport.total || 0 };
   const savedSort = await db.getKV('sort');
   if (savedSort === 'artist' || savedSort === 'recent' || savedSort === 'title') S.songSort = savedSort;
   player = createPlayer({
     audio,
     getSong: (id) => index.byId.get(id),
-    getAudio: (id) => db.getAudio(id),
+    getAudio: async (id) => {
+      const song = index.byId.get(id);
+      if (!song || song.storage !== 'idb') {
+        try { return await opfs.readTrack(id); } catch { /* older copies live in IndexedDB */ }
+      }
+      return db.getAudio(id);
+    },
     getArt: (key) => db.getArt(key),
     onChange: onPlayer,
     onDuration: (id, dur) => {
@@ -1673,6 +1793,7 @@ async function init() {
       // A new worker can take fetches, but never reload over an import or an open library.
     });
   }
+  migrateIdbAudio().catch(() => {});
   window.__music = {
     version: APP_VERSION,
     get songs() { return songs; },
