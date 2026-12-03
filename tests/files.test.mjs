@@ -31,10 +31,11 @@ test('audio MIME without a useful extension is still accepted', () => {
   assert.equal(decision.mime, 'audio/mpeg');
 });
 
-test('read errors become plain sentences', () => {
+test('read errors become plain sentences and keep the error name', () => {
   assert.match(describeIOError({ name: 'NotReadableError' }), /couldn’t read/i);
-  assert.match(describeIOError({ name: 'QuotaExceededError' }), /Storage is full/);
+  assert.match(describeIOError({ name: 'QuotaExceededError' }), /storage is full/i);
   assert.match(describeIOError({ name: 'DataCloneError' }), /wouldn’t copy/);
+  assert.equal(describeIOError({ name: 'UnknownError', message: 'An unknown error occurred within the file system.' }), 'The phone rejected the copy.');
 });
 
 test('nested folder walk visits every subfolder, in batches of 100', async () => {

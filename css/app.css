@@ -550,6 +550,9 @@ html.is-wide .sheet {
 }
 .sheet-actions { display: flex; gap: 8px; justify-content: flex-end; padding: 0 20px 12px; }
 .report-summary { padding: 0 20px; color: #ddd; line-height: 1.45; }
+.report-group { margin: 8px 0; padding: 8px 10px; background: #1c1c1c; border-radius: 8px; }
+.report-group p { margin: 0 0 4px; }
+.report-group b { font-size: 18px; margin-right: 6px; }
 .report-summary p { margin: 0 0 8px; }
 .report-list { max-height: min(48dvh, 440px); overflow: auto; margin: 4px 0 12px; border-top: 1px solid rgba(255,255,255,.08); }
 .report-row { padding: 10px 20px; }

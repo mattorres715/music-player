@@ -1,3 +1,5 @@
+import { displayFields } from './titles.js';
+
 export function norm(s) {
   return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
@@ -23,19 +25,21 @@ function cmpTrack(a, b) {
   return cmpTitle(a, b);
 }
 
-export function buildIndex(songs) {
+export function buildIndex(songs, viewOf) {
+  const view = (song) => (viewOf ? viewOf(song) : song) || song;
   const byId = new Map();
   const albums = new Map();
   const artists = new Map();
   for (const song of songs) {
     byId.set(song.id, song);
-    const key = albumKeyOf(song);
+    const shown = view(song);
+    const key = albumKeyOf(shown);
     let album = albums.get(key);
     if (!album) {
       album = {
         key,
-        name: song.album || 'Unknown album',
-        artist: song.albumArtist || song.artist || 'Unknown artist',
+        name: shown.album || 'Unknown album',
+        artist: shown.albumArtist || shown.artist || 'Unknown artist',
         songIds: [],
         artKey: song.artKey || '',
         year: song.year || '',
@@ -48,7 +52,7 @@ export function buildIndex(songs) {
     if (!album.year && song.year) album.year = song.year;
     if ((song.addedAt || 0) > album.addedAt) album.addedAt = song.addedAt;
 
-    const artistName = song.artist || 'Unknown artist';
+    const artistName = shown.artist || 'Unknown artist';
     const artistId = norm(artistName);
     let artist = artists.get(artistId);
     if (!artist) {
@@ -61,16 +65,16 @@ export function buildIndex(songs) {
   }
 
   for (const album of albums.values()) {
-    album.songIds.sort((a, b) => cmpTrack(byId.get(a), byId.get(b)));
+    album.songIds.sort((a, b) => cmpTrack(view(byId.get(a)), view(byId.get(b))));
   }
   for (const artist of artists.values()) {
-    artist.songIds.sort((a, b) => cmpTitle(byId.get(a), byId.get(b)));
+    artist.songIds.sort((a, b) => cmpTitle(view(byId.get(a)), view(byId.get(b))));
   }
 
-  const songList = songs.slice().sort(cmpTitle);
+  const songList = songs.slice().sort((a, b) => cmpTitle(view(a), view(b)));
   const albumList = [...albums.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
   const artistList = [...artists.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-  const recent = songs.slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0) || cmpTitle(a, b));
+  const recent = songs.slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0) || cmpTitle(view(a), view(b)));
 
   return { byId, albums, artists, songList, albumList, artistList, recent };
 }
@@ -85,7 +89,10 @@ export function searchLibrary(index, query) {
   };
   return {
     query,
-    songs: index.songList.filter((s) => has(s.title, s.artist, s.album)),
+    songs: index.songList.filter((s) => {
+      const cleaned = displayFields(s, true);
+      return has(s.title, s.artist, s.album, s.filename, cleaned.title, cleaned.artist, cleaned.album);
+    }),
     albums: index.albumList.filter((a) => has(a.name, a.artist)),
     artists: index.artistList.filter((a) => has(a.name)),
   };

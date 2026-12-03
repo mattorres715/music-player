@@ -4,9 +4,10 @@ import * as opfs from './opfs.js';
 import * as db from './db.js';
 import { albumKeyOf, buildIndex, norm, searchLibrary } from './library.js';
 import {
-  decideAudio, describeIOError, fileResumeKey, folderOf, folderStats, looksDRMProtected,
+  decideAudio, explainIOError, fileResumeKey, folderOf, folderStats, isStorageFull, isTransientIOError, looksDRMProtected,
   mergeFileLists, relativePath, songResumeKey, walkDirectoryHandle, walkEntries,
 } from './files.js';
+import { displayFields } from './titles.js';
 import { createPlayer } from './player.js';
 import { createVirtual } from './virtual.js';
 
@@ -33,6 +34,8 @@ const S = {
   storage: { usage: 0, quota: 0 },
   persisted: false,
   libraryRestored: 0,
+  cleanTitles: true,
+  retryFiles: [],
   cancelImport: false,
 };
 
@@ -107,8 +110,22 @@ function toast(msg) {
   toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
 }
 
+function shown(song) {
+  if (!song || S.cleanTitles === false) return song;
+  const d = displayFields(song, true);
+  const albumArtist = String(song.albumArtist || '').trim();
+  const albumArtistUnknown = !albumArtist || /^unknown(?: artist)?$/i.test(albumArtist);
+  return {
+    ...song,
+    title: d.title,
+    artist: d.artist,
+    album: d.album || song.album,
+    albumArtist: albumArtistUnknown ? d.artist : song.albumArtist,
+  };
+}
+
 function reindex() {
-  index = buildIndex(songs);
+  index = buildIndex(songs, shown);
   fileKeys = new Set();
   for (const song of songs) {
     fileKeys.add(songResumeKey(song));
@@ -132,13 +149,14 @@ function quickPicks() {
 
 function sortedSongs() {
   const list = songs.slice();
+  const name = (song) => shown(song);
   if (S.songSort === 'recent') list.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
   else if (S.songSort === 'artist') {
-    list.sort((a, b) => a.artist.localeCompare(b.artist, undefined, { sensitivity: 'base', numeric: true })
-      || a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }));
+    list.sort((a, b) => name(a).artist.localeCompare(name(b).artist, undefined, { sensitivity: 'base', numeric: true })
+      || name(a).title.localeCompare(name(b).title, undefined, { sensitivity: 'base', numeric: true }));
   } else {
-    list.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true })
-      || a.artist.localeCompare(b.artist, undefined, { sensitivity: 'base', numeric: true }));
+    list.sort((a, b) => name(a).title.localeCompare(name(b).title, undefined, { sensitivity: 'base', numeric: true })
+      || name(a).artist.localeCompare(name(b).artist, undefined, { sensitivity: 'base', numeric: true }));
   }
   return list;
 }
@@ -230,20 +248,21 @@ function hydrate(root) {
 
 function songRow(song, opts = {}) {
   if (!song) return '';
+  const view = shown(song);
   const on = song.id === player?.currentId ? ' on' : '';
   const ctx = opts.ctx ? ` data-ctx="${esc(opts.ctx)}"` : '';
   const visual = opts.track
     ? `<span class="trk"><span class="num">${song.track ? esc(String(song.track)) : '–'}</span>${eqHtml()}</span>`
-    : `<span class="visual">${artHtml(song.artKey, song.album || song.title, 'thumb')}${eqHtml()}</span>`;
-  const sub = opts.track && song.artist ? esc(song.artist) : esc(song.artist || '');
+    : `<span class="visual">${artHtml(song.artKey, view.album || view.title, 'thumb')}${eqHtml()}</span>`;
+  const sub = opts.track && view.artist ? esc(view.artist) : esc(view.artist || '');
   const dur = opts.duration ? `<span class="dur">${song.duration ? fmt(song.duration) : ''}</span>` : '';
   return `<div class="song${on}" data-song="${song.id}">
     <button class="song-main" data-act="play-song" data-id="${song.id}"${ctx}>
       ${visual}
-      <span class="meta"><span class="t">${esc(song.title)}</span>${sub ? `<span class="s">${sub}</span>` : ''}</span>
+      <span class="meta"><span class="t">${esc(view.title)}</span>${sub ? `<span class="s">${sub}</span>` : ''}</span>
     </button>
     ${dur}
-    <button class="icon-btn" data-act="song-menu" data-id="${song.id}" aria-label="More options for ${esc(song.title)}">${ic('i-more')}</button>
+    <button class="icon-btn" data-act="song-menu" data-id="${song.id}" aria-label="More options for ${esc(view.title)}">${ic('i-more')}</button>
   </div>`;
 }
 
@@ -263,10 +282,11 @@ function artistCard(artist) {
 }
 
 function songCard(song, ctx) {
+  const view = shown(song);
   return `<button class="acard" data-act="play-song" data-id="${song.id}" data-ctx="${esc(ctx)}">
-    ${artHtml(song.artKey, song.album || song.title, 'cover')}
-    <span class="t clamp2">${esc(song.title)}</span>
-    <span class="s clamp1">${esc(song.artist)}</span>
+    ${artHtml(song.artKey, view.album || view.title, 'cover')}
+    <span class="t clamp2">${esc(view.title)}</span>
+    <span class="s clamp1">${esc(view.artist)}</span>
   </button>`;
 }
 
@@ -584,6 +604,8 @@ function renderSettings() {
     </section>
     <section>
       <h2>Library</h2>
+      <button class="pill ${S.cleanTitles ? 'solid' : ''}" data-act="toggle-clean" aria-pressed="${S.cleanTitles ? 'true' : 'false'}">Clean up titles</button>
+      <p class="s">Hides “- YouTube”, “(Official Audio)”, and similar junk in song names. Original tags stay stored. Search still finds the original text.</p>
       <button class="pill danger" data-act="wipe">Remove all music</button>
     </section>
     <section>
@@ -648,7 +670,8 @@ function openSongMenu(id) {
   const remove = onPlaylist
     ? `<button class="rowbtn" data-act="remove-from-pl" data-id="${song.id}">${ic('i-close')} Remove from playlist</button>`
     : '';
-  openSheet(`<div class="sheet-song">${artHtml(song.artKey, song.album || song.title, 'sheet-art')}<div><div class="t">${esc(song.title)}</div><div class="s">${esc(song.artist)}</div></div></div>
+  const view = shown(song);
+  openSheet(`<div class="sheet-song">${artHtml(song.artKey, view.album || view.title, 'sheet-art')}<div><div class="t">${esc(view.title)}</div><div class="s">${esc(view.artist)}</div></div></div>
     <button class="rowbtn" data-act="menu-next" data-id="${song.id}">${ic('i-next')} Play next</button>
     <button class="rowbtn" data-act="menu-queue" data-id="${song.id}">${ic('i-list')} Add to queue</button>
     <button class="rowbtn" data-act="add-to-pl" data-id="${song.id}">${ic('i-add')} Add to playlist</button>
@@ -789,9 +812,10 @@ function paintMini() {
   }
   mini.hidden = false;
   document.body.classList.add('has-player');
-  $('mini-title').textContent = song.title;
-  $('mini-artist').textContent = song.artist;
-  document.title = `${song.title} · ${song.artist}`;
+  const view = shown(song);
+  $('mini-title').textContent = view.title;
+  $('mini-artist').textContent = view.artist;
+  document.title = `${view.title} · ${view.artist}`;
   paintLikeButtons();
   paintPlayIcons();
   paintBoxArt('mini-artbox', 'mini-img', song);
@@ -817,10 +841,11 @@ function paintProgress() {
 async function paintPlayer() {
   const song = player.currentId ? index.byId.get(player.currentId) : null;
   if (!song) return;
+  const view = shown(song);
   pinnedKey = song.artKey || '';
-  $('np-title').textContent = song.title;
-  $('np-artist').textContent = song.artist;
-  $('np-from').textContent = song.album || '';
+  $('np-title').textContent = view.title;
+  $('np-artist').textContent = view.artist;
+  $('np-from').textContent = view.album || '';
   paintLikeButtons();
   paintPlayIcons();
   paintProgress();
@@ -867,9 +892,10 @@ function refreshQueue() {
         const qi = player.index + 1 + i;
         const song = index.byId.get(player.queue[qi]);
         if (!song) return '';
+        const view = shown(song);
         return `<div class="song qsong"><button class="song-main" data-act="q-jump" data-q="${qi}">
-            ${artHtml(song.artKey, song.title, 'thumb')}
-            <span class="meta"><span class="t">${esc(song.title)}</span><span class="s">${esc(song.artist)}</span></span>
+            ${artHtml(song.artKey, view.title, 'thumb')}
+            <span class="meta"><span class="t">${esc(view.title)}</span><span class="s">${esc(view.artist)}</span></span>
           </button><button class="icon-btn" data-act="q-remove" data-q="${qi}" aria-label="Remove from queue">${ic('i-close')}</button></div>`;
       },
     });
@@ -1182,24 +1208,57 @@ async function stampLibrary() {
   try { await opfs.writeCatalog({ songs, playlists, at: stamp.at }); } catch { /* ignore */ }
 }
 
+function storageSentence(est) {
+  const usage = est?.usage || 0;
+  const quota = est?.quota || 0;
+  const free = quota > usage ? quota - usage : 0;
+  if (!quota) return `This site is using ${formatBytes(usage)}. The browser did not say how much space is left.`;
+  return `This site is using ${formatBytes(usage)} of ${formatBytes(quota)}. About ${formatBytes(free)} is free for this site.`;
+}
+
 function openImportReport(report) {
   S.lastReport = report;
-  const rows = report.problems.map((item) => `<div class="report-row"><div class="path">${esc(item.path)}</div><div class="why">${esc(item.reason)}</div></div>`).join('');
+  const groups = new Map();
+  for (const item of report.problems || []) {
+    const key = item.summary || item.reason || 'Couldn’t copy this file into the app.';
+    let group = groups.get(key);
+    if (!group) {
+      group = { summary: key, count: 0, name: item.name || '', message: item.message || '' };
+      groups.set(key, group);
+    }
+    group.count += 1;
+    if (!group.name && item.name) group.name = item.name;
+    if (!group.message && item.message) group.message = item.message;
+  }
+  const groupHtml = [...groups.values()].map((group) => `<div class="report-group">
+      <p><b>${group.count}</b> ${esc(group.summary)}</p>
+      ${group.name || group.message ? `<p class="why">${esc([group.name, group.message].filter(Boolean).join(': '))}</p>` : ''}
+    </div>`).join('');
+  const listed = (report.problems || []).slice(0, 40);
+  const extra = (report.problems || []).length - listed.length;
+  const rows = listed.map((item) => `<div class="report-row"><div class="path">${esc(item.path)}</div><div class="why">${esc(item.summary || item.reason)}${item.name ? ` (${esc(item.name)})` : ''}</div></div>`).join('');
   const folderLine = report.directory
     ? (report.nested
       ? `Looked through ${report.folderCount} folder${report.folderCount === 1 ? '' : 's'}, including nested ones.`
       : 'This pick didn’t include any subfolders. Android’s folder picker sometimes shares only the top folder. Music walks every nested folder the browser actually hands over — pick the parent folder again, or pick each genre folder.')
     : '';
+  const retryLabel = report.quotaHit ? 'Continue after freeing space' : 'Retry failed files';
+  const retryBtn = (report.retryCount || 0) > 0
+    ? `<button class="pill" data-act="retry-failed">${retryLabel}</button>`
+    : '';
   openSheet(`<h3 class="sheet-title">Import</h3>
     <div class="report-summary">
       <p>Added ${report.added} song${report.added === 1 ? '' : 's'}.</p>
-      <p>${report.problems.length} file${report.problems.length === 1 ? '' : 's'} couldn’t be added.</p>
+      ${report.problems.length ? `<p>${report.problems.length} file${report.problems.length === 1 ? '' : 's'} couldn’t be added.</p>` : ''}
       ${report.skipped ? `<p>${report.skipped} already in the library.</p>` : ''}
       ${folderLine ? `<p>${esc(folderLine)}</p>` : ''}
-      ${report.canceled ? '<p>Import was canceled before the end.</p>' : ''}
+      ${report.canceled ? '<p>Import was canceled before the end. Choose the same folder to continue. Songs already copied are skipped.</p>' : ''}
+      ${report.quotaHit ? `<p class="loss">Phone storage is full, so the import stopped. Songs already copied are kept. ${esc(storageSentence(report.storage || S.storage))}</p>` : ''}
+      ${!report.quotaHit && report.storage && report.problems.length ? `<p>${esc(storageSentence(report.storage))} This is the space reading from when the first copy failed.</p>` : ''}
+      ${groupHtml}
     </div>
-    ${rows ? `<div class="report-list" id="import-report">${rows}</div>` : ''}
-    <div class="sheet-actions"><button class="pill solid sm" data-act="close-sheet">Done</button></div>`);
+    ${rows ? `<div class="report-list" id="import-report">${rows}${extra > 0 ? `<div class="report-row"><div class="why">And ${extra} more.</div></div>` : ''}</div>` : ''}
+    <div class="sheet-actions">${retryBtn}<button class="pill solid sm" data-act="close-sheet">Done</button></div>`);
 }
 
 async function importFiles(fileList, { directory = false } = {}) {
@@ -1215,8 +1274,35 @@ async function importFiles(fileList, { directory = false } = {}) {
   let added = 0;
   let skipped = 0;
   const problems = [];
+  const retryFiles = [];
   let quotaHit = false;
   let done = 0;
+  let storageAtFailure = null;
+  const rememberStorage = async () => {
+    if (storageAtFailure) return storageAtFailure;
+    try { storageAtFailure = await db.storageEstimate(); } catch { storageAtFailure = S.storage; }
+    if (storageAtFailure) S.storage = storageAtFailure;
+    return storageAtFailure;
+  };
+  const saveAudio = async (id, file, mime) => {
+    let last;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 300 * (2 ** (attempt - 1))));
+        if (await opfs.opfsAvailable()) {
+          const size = await opfs.writeTrack(id, file);
+          return { size, storage: 'opfs' };
+        }
+        const copied = new Blob([await file.arrayBuffer()], { type: mime });
+        return { size: copied.size, storage: 'idb', blob: copied };
+      } catch (err) {
+        last = err;
+        try { await opfs.deleteTrack(id); } catch { /* nothing written */ }
+        if (!isTransientIOError(err) || attempt === 2) throw err;
+      }
+    }
+    throw last;
+  };
   try {
     await rememberImport({ active: true, total: files.length, done: 0, added: 0, failed: 0, at: Date.now() });
     for (let i = 0; i < files.length; i++) {
@@ -1235,24 +1321,24 @@ async function importFiles(fileList, { directory = false } = {}) {
       }
       const decision = decideAudio(file);
       if (!decision.accept) {
-        problems.push({ path, reason: decision.reason });
+        problems.push({ path, reason: decision.reason, summary: decision.reason });
         continue;
       }
       try {
-        if (i % 12 === 0) {
-          const est = await db.storageEstimate();
-          S.storage = est;
-          if (est.quota && est.usage + (file.size || 0) > est.quota * 0.9) {
-            problems.push({ path, reason: 'Not enough free space left for this site. The songs already copied are kept.' });
-            quotaHit = true;
-            break;
-          }
+        const est = await db.storageEstimate();
+        S.storage = est;
+        const free = (est.quota || 0) > (est.usage || 0) ? est.quota - est.usage : 0;
+        if (est.quota && ((file.size || 0) > free || est.usage + (file.size || 0) > est.quota * 0.9)) {
+          quotaHit = true;
+          storageAtFailure = est;
+          retryFiles.push(...files.slice(i));
+          break;
         }
         const ext = path.split('.').pop().toLowerCase();
         if (ext === 'm4a' || ext === 'm4b' || ext === 'm4p' || ext === 'mp4') {
           const head = new Uint8Array(await file.slice(0, Math.min(file.size || 0, 512 * 1024)).arrayBuffer());
           if (looksDRMProtected(head, ext)) {
-            problems.push({ path, reason: 'This file is DRM-protected, so Chrome can’t play it.' });
+            problems.push({ path, reason: 'This file is DRM-protected, so Chrome can’t play it.', summary: 'This file is DRM-protected, so Chrome can’t play it.' });
             continue;
           }
         }
@@ -1265,53 +1351,20 @@ async function importFiles(fileList, { directory = false } = {}) {
         const id = crypto.randomUUID();
         let artKey = '';
         if (meta.art?.data?.length) {
-          const artBytes = meta.art.data.slice();
-          artKey = await hashArt(artBytes);
-          if (!artKeySet.has(artKey)) {
-            await db.putArt({ key: artKey, blob: new Blob([artBytes], { type: meta.art.mime || 'image/jpeg' }), mime: meta.art.mime || 'image/jpeg' });
-            artKeySet.add(artKey);
+          try {
+            const artBytes = meta.art.data.slice();
+            artKey = await hashArt(artBytes);
+            if (!artKeySet.has(artKey)) {
+              await db.putArt({ key: artKey, blob: new Blob([artBytes], { type: meta.art.mime || 'image/jpeg' }), mime: meta.art.mime || 'image/jpeg' });
+              artKeySet.add(artKey);
+            }
+          } catch (err) {
+            console.warn('album art skipped', name, err);
+            artKey = '';
           }
         }
-        let storage = 'opfs';
-        let savedSize = 0;
-        if (await opfs.opfsAvailable()) {
-          savedSize = await opfs.writeTrack(id, file);
-          await db.putSong({
-            id,
-            title: '…',
-            artist: '',
-            album: '',
-            filename: name,
-            path,
-            fileKey: identity,
-            mime: decision.mime,
-            storage,
-            size: savedSize,
-            addedAt: Date.now(),
-            artKey,
-            duration: 0,
-          });
-        } else {
-          const copied = new Blob([await file.arrayBuffer()], { type: decision.mime });
-          savedSize = copied.size;
-          storage = 'idb';
-          await db.putSongAndAudio({
-            id,
-            title: '…',
-            artist: '',
-            album: '',
-            filename: name,
-            path,
-            fileKey: identity,
-            mime: decision.mime,
-            storage,
-            size: savedSize,
-            addedAt: Date.now(),
-            artKey,
-            duration: 0,
-          }, copied);
-        }
-        if (!savedSize) throw new Error('empty copy');
+        const saved = await saveAudio(id, file, decision.mime);
+        if (!saved.size) throw Object.assign(new Error('empty copy'), { name: 'EmptyFileError' });
         const song = {
           id,
           title: String(meta.title || name).slice(0, 300),
@@ -1325,24 +1378,36 @@ async function importFiles(fileList, { directory = false } = {}) {
           path,
           fileKey: identity,
           mime: decision.mime,
-          storage,
-          size: savedSize,
+          storage: saved.storage,
+          size: saved.size,
           addedAt: Date.now(),
           artKey,
           duration: 0,
         };
-        await db.putSong(song);
+        try {
+          if (saved.storage === 'idb') await db.putSongAndAudio(song, saved.blob);
+          else await db.putSong(song);
+        } catch (err) {
+          if (saved.storage === 'opfs') await opfs.deleteTrack(id);
+          throw err;
+        }
         songs.push(song);
         fileKeys.add(identity);
-        if (file.size && file.size !== savedSize) fileKeys.add(fileResumeKey(file, savedSize));
+        if (file.size && file.size !== saved.size) fileKeys.add(fileResumeKey(file, saved.size));
         added += 1;
       } catch (err) {
         console.error(path, err);
-        problems.push({ path, reason: describeIOError(err) });
-        if (err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message || ''))) {
+        await rememberStorage();
+        if (isStorageFull(err)) {
           quotaHit = true;
+          const explained = explainIOError(err);
+          problems.push({ path, reason: explained.summary, ...explained });
+          retryFiles.push(...files.slice(i));
           break;
         }
+        const explained = explainIOError(err);
+        problems.push({ path, reason: explained.summary, ...explained });
+        retryFiles.push(file);
       }
       if ((i + 1) % 8 === 0) {
         rememberImport({ active: true, total: files.length, done: i + 1, added, failed: problems.length, at: Date.now() });
@@ -1360,6 +1425,7 @@ async function importFiles(fileList, { directory = false } = {}) {
   picksStamp = -1;
   const interrupted = S.cancelImport || quotaHit || done < files.length;
   S.importNote = interrupted ? { done, total: files.length } : null;
+  S.retryFiles = retryFiles;
   await rememberImport({
     active: !!interrupted,
     total: files.length,
@@ -1381,10 +1447,13 @@ async function importFiles(fileList, { directory = false } = {}) {
     nested: stats.nestedFiles > 0,
     folderCount: stats.folderCount,
     interrupted,
+    retryCount: retryFiles.length,
+    storage: storageAtFailure || S.storage,
   };
   const bits = [`Added ${added} song${added === 1 ? '' : 's'}`];
   if (skipped) bits.push(`${skipped} already in the library`);
   if (problems.length) bits.push(`${problems.length} couldn’t be added`);
+  if (quotaHit) bits.push('stopped because storage is full');
   if (S.cancelImport) bits.push('stopped — choose the folder again to continue');
   toast(bits.join(' · '));
   if (problems.length || (directory && !stats.nestedFiles) || interrupted) openImportReport(report);
@@ -1470,7 +1539,7 @@ async function ensureLiked() {
 }
 
 function goAlbum(song) {
-  const key = albumKeyOf(song);
+  const key = albumKeyOf(shown(song));
   if (!index.albums.has(key)) return;
   closePlayer();
   closeSheet();
@@ -1495,7 +1564,20 @@ document.body.addEventListener('click', (event) => {
   else if (act === 'add-files') { db.persistStorage(); closeSheet(); fileInput.click(); }
   else if (act === 'add-folder') { db.persistStorage(); closeSheet(); pickFolder(); }
   else if (act === 'import-report' && S.lastReport) openImportReport(S.lastReport);
-  else if (act === 'close-sheet') closeSheet();
+  else if (act === 'retry-failed') {
+    const pending = S.retryFiles || [];
+    if (!pending.length) {
+      toast('Those files are no longer available. Choose the same folder again. Songs already copied are skipped.');
+      return;
+    }
+    closeSheet();
+    importFiles(pending, { directory: true });
+  } else if (act === 'toggle-clean') {
+    S.cleanTitles = !S.cleanTitles;
+    db.setKV('cleanTitles', S.cleanTitles).catch(() => {});
+    reindex();
+    showView({ scroll: false });
+  } else if (act === 'close-sheet') closeSheet();
   else if (act === 'cancel-import') S.cancelImport = true;
   else if (act === 'chip' || act === 'see') {
     S.chip = button.dataset.chip;
@@ -1522,9 +1604,9 @@ document.body.addEventListener('click', (event) => {
   else if (act === 'like') { toggleLike(id); closeSheet(); }
   else if (act === 'like-current' && player.currentId) toggleLike(player.currentId);
   else if (act === 'goto-album') goAlbum(index.byId.get(id));
-  else if (act === 'goto-artist') goArtistName(index.byId.get(id)?.artist || '');
+  else if (act === 'goto-artist') goArtistName(shown(index.byId.get(id))?.artist || '');
   else if (act === 'np-album' && player.currentId) goAlbum(index.byId.get(player.currentId));
-  else if (act === 'np-artist' && player.currentId) goArtistName(index.byId.get(player.currentId)?.artist || '');
+  else if (act === 'np-artist' && player.currentId) goArtistName(shown(index.byId.get(player.currentId))?.artist || '');
   else if (act === 'open-album') navigate({ name: 'album', key: decodeURIComponent(button.dataset.key || '') });
   else if (act === 'open-artist') navigate({ name: 'artist', id: decodeURIComponent(button.dataset.artist || '') });
   else if (act === 'open-playlist') navigate({ name: 'playlist', id: button.dataset.pl });
@@ -1748,11 +1830,14 @@ async function init() {
       : `This app had ${remembered} songs saved, and the browser cleared them. Persistent storage was not granted, so Android can delete the library when the phone is low on space.`;
   }
   if (savedImport?.active) S.importNote = { done: savedImport.done || 0, total: savedImport.total || 0 };
+  const savedClean = await db.getKV('cleanTitles');
+  if (savedClean === false) S.cleanTitles = false;
   const savedSort = await db.getKV('sort');
   if (savedSort === 'artist' || savedSort === 'recent' || savedSort === 'title') S.songSort = savedSort;
+  reindex();
   player = createPlayer({
     audio,
-    getSong: (id) => index.byId.get(id),
+    getSong: (id) => shown(index.byId.get(id)),
     getAudio: async (id) => {
       const song = index.byId.get(id);
       if (!song || song.storage !== 'idb') {

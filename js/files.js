@@ -145,20 +145,58 @@ function latin1(bytes) {
   return out;
 }
 
-export function describeIOError(err) {
+export function isStorageFull(err) {
   const name = err?.name || '';
-  const msg = String(err?.message || '');
-  if (name === 'NotReadableError' || /notreadable|could not be read|permission/i.test(msg)) {
-    return 'Chrome couldn’t read this file. Android’s folder picker sometimes lists a file in a subfolder without allowing it to be opened.';
+  const message = String(err?.message || '');
+  return name === 'QuotaExceededError' || /quota|no space left|disk full|enospc|not enough free space/i.test(message);
+}
+
+export function isTransientIOError(err) {
+  if (!err || isStorageFull(err)) return false;
+  const name = err.name || '';
+  return name === 'NotReadableError'
+    || name === 'NotFoundError'
+    || name === 'InvalidStateError'
+    || name === 'UnknownError'
+    || name === 'NetworkError'
+    || name === 'AbortError'
+    || name === 'NoModificationAllowedError'
+    || name === 'TimeoutError'
+    || name === 'TypeError';
+}
+
+export function explainIOError(err) {
+  const name = err?.name || 'Error';
+  const message = String(err?.message || '');
+  let summary = 'Couldn’t copy this file into the app.';
+  if (name === 'NotReadableError' || /notreadable|could not be read|permission/i.test(message)) {
+    summary = 'The phone couldn’t read the file.';
+  } else if (isStorageFull(err)) {
+    summary = 'Phone storage is full.';
+  } else if (name === 'NotFoundError') {
+    summary = 'The file disappeared before it could be copied.';
+  } else if (name === 'InvalidStateError') {
+    summary = 'The phone lost track of this file.';
+  } else if (name === 'NotAllowedError' || name === 'NoModificationAllowedError' || name === 'SecurityError') {
+    summary = 'The phone blocked saving this file.';
+  } else if (name === 'UnknownError') {
+    summary = 'The phone rejected the copy.';
+  } else if (name === 'DataCloneError') {
+    summary = 'The browser wouldn’t copy this file into the app.';
+  } else if (name === 'AbortError') {
+    summary = 'Saving this file was interrupted.';
+  } else if (/empty/i.test(message)) {
+    summary = 'This file is empty (0 bytes).';
+  } else if (/protected|drm/i.test(message)) {
+    summary = 'This file is DRM-protected, so Chrome can’t play it.';
+  } else if (/did not stick|empty copy/i.test(message)) {
+    summary = 'The saved copy was empty, so it wasn’t kept.';
   }
-  if (name === 'NotFoundError') return 'The file disappeared before it could be copied.';
-  if (name === 'QuotaExceededError' || /quota/i.test(msg)) return 'Storage is full, so this song wasn’t saved.';
-  if (name === 'DataCloneError') return 'The browser wouldn’t copy this file into the app’s storage.';
-  if (name === 'AbortError') return 'Saving this file was interrupted.';
-  if (/empty/i.test(msg)) return 'This file is empty (0 bytes).';
-  if (/protected|drm/i.test(msg)) return 'This file is DRM-protected, so Chrome can’t play it.';
-  if (/did not stick|empty copy/i.test(msg)) return 'The saved copy was empty, so it wasn’t kept.';
-  return 'Couldn’t copy this file into the app.';
+  return { summary, name, message };
+}
+
+export function describeIOError(err) {
+  return explainIOError(err).summary;
 }
 
 export function folderStats(files) {

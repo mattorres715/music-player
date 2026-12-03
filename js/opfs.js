@@ -23,22 +23,86 @@ export async function opfsAvailable() {
   }
 }
 
-export async function writeTrack(id, source) {
-  const dir = await tracksDir(true);
-  const handle = await dir.getFileHandle(String(id), { create: true });
-  const writable = await handle.createWritable();
+const CHUNK = 1024 * 1024;
+
+function plannedFailure(source) {
+  const plan = globalThis.__OPFS_FAIL_PLAN;
+  const name = source && source.name;
+  if (!plan || !name || !plan[name]) return;
+  plan[name] -= 1;
+  if (plan[name] <= 0) delete plan[name];
+  throw new DOMException('simulated read failure', 'NotReadableError');
+}
+
+async function writeStreamed(writable, source) {
+  // Pull Uint8Array chunks in the page. writable.write(file) hands Android’s
+  // content:// blob to the browser process, which often cannot read it and
+  // fails with UnknownError once the file is larger than a small buffer.
+  const reader = source.stream().getReader();
   try {
-    await writable.write(source);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) await writable.write(value);
+    }
   } finally {
-    await writable.close();
+    try { reader.releaseLock(); } catch { /* already released */ }
   }
-  const saved = await handle.getFile();
-  if (!saved.size) {
-    const err = new Error('empty copy');
-    err.name = 'EmptyFileError';
+}
+
+async function writeSliced(writable, source) {
+  const size = source.size || 0;
+  for (let offset = 0; offset < size; offset += CHUNK) {
+    const buf = await source.slice(offset, Math.min(size, offset + CHUNK)).arrayBuffer();
+    if (!buf.byteLength) break;
+    await writable.write(new Uint8Array(buf));
+  }
+}
+
+async function abandon(writable) {
+  try { await writable.abort(); } catch { try { await writable.close(); } catch { /* ignore */ } }
+}
+
+async function writeAll(handle, source) {
+  let writable = await handle.createWritable();
+  try {
+    if (source && typeof source.stream === 'function') {
+      try {
+        await writeStreamed(writable, source);
+        await writable.close();
+        return;
+      } catch (err) {
+        await abandon(writable);
+        if (!source.slice || source.size == null) throw err;
+        writable = await handle.createWritable();
+      }
+    }
+    await writeSliced(writable, source);
+    await writable.close();
+  } catch (err) {
+    await abandon(writable);
     throw err;
   }
-  return saved.size;
+}
+
+export async function writeTrack(id, source) {
+  plannedFailure(source);
+  const dir = await tracksDir(true);
+  const name = String(id);
+  const handle = await dir.getFileHandle(name, { create: true });
+  try {
+    await writeAll(handle, source);
+    const saved = await handle.getFile();
+    if (!saved.size) {
+      const err = new Error('empty copy');
+      err.name = 'EmptyFileError';
+      throw err;
+    }
+    return saved.size;
+  } catch (err) {
+    try { await dir.removeEntry(name); } catch { /* partial copy */ }
+    throw err;
+  }
 }
 
 export async function readTrack(id) {
