@@ -183,6 +183,8 @@ export function explainIOError(err) {
     summary = 'The phone rejected the copy.';
   } else if (name === 'DataCloneError') {
     summary = 'The browser wouldn’t copy this file into the app.';
+  } else if (name === 'StallError' || /didn’t deliver|didn't deliver|online-only|cloud storage/i.test(message)) {
+    summary = 'The phone didn’t deliver this file (it may be online-only or in cloud storage).';
   } else if (name === 'AbortError') {
     summary = 'Saving this file was interrupted.';
   } else if (/empty/i.test(message)) {

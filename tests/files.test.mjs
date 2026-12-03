@@ -36,6 +36,7 @@ test('read errors become plain sentences and keep the error name', () => {
   assert.match(describeIOError({ name: 'QuotaExceededError' }), /storage is full/i);
   assert.match(describeIOError({ name: 'DataCloneError' }), /wouldn’t copy/);
   assert.equal(describeIOError({ name: 'UnknownError', message: 'An unknown error occurred within the file system.' }), 'The phone rejected the copy.');
+  assert.match(describeIOError({ name: 'StallError' }), /didn’t deliver/i);
 });
 
 test('nested folder walk visits every subfolder, in batches of 100', async () => {

@@ -1,3 +1,3 @@
 // Bump both strings together when shipping a new Pages release.
-export const APP_VERSION = 'v5';
-export const CACHE_NAME = 'music-v5';
+export const APP_VERSION = 'v6';
+export const CACHE_NAME = 'music-v6';

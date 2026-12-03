@@ -8,6 +8,7 @@ import {
   mergeFileLists, relativePath, songResumeKey, walkDirectoryHandle, walkEntries,
 } from './files.js';
 import { displayFields } from './titles.js';
+import { hardTimeoutMs, stallLimitMs, watchJob } from './deadline.js';
 import { createPlayer } from './player.js';
 import { createVirtual } from './virtual.js';
 
@@ -1153,7 +1154,20 @@ function paintImport(done, total, name, added, failed) {
   if (failedEl) failedEl.textContent = String(failed);
 }
 
+function paintLive(info) {
+  const el = $('imp-live');
+  if (!el) return;
+  if (!info) { el.textContent = ''; return; }
+  const received = info.bytes > 0 ? `${formatBytes(info.bytes)} received` : 'Waiting for the phone to send this file';
+  const stallLeft = Math.ceil(((info.stallMs || 0) - (info.waitingMs || 0)) / 1000);
+  const hardLeft = Math.ceil((info.hardLeft || 0) / 1000);
+  const left = Math.max(0, Math.min(stallLeft, hardLeft));
+  if ((info.waitingMs || 0) > 1200) el.textContent = `${received}. Currently stuck, skipping in ${left}s`;
+  else el.textContent = received;
+}
+
 function hideImport() {
+  paintLive(null);
   $('overlay').hidden = true;
 }
 
@@ -1254,6 +1268,7 @@ function openImportReport(report) {
       ${folderLine ? `<p>${esc(folderLine)}</p>` : ''}
       ${report.canceled ? '<p>Import was canceled before the end. Choose the same folder to continue. Songs already copied are skipped.</p>' : ''}
       ${report.quotaHit ? `<p class="loss">Phone storage is full, so the import stopped. Songs already copied are kept. ${esc(storageSentence(report.storage || S.storage))}</p>` : ''}
+      ${report.stallMessage ? `<p class="loss">${esc(report.stallMessage)}</p>` : ''}
       ${!report.quotaHit && report.storage && report.problems.length ? `<p>${esc(storageSentence(report.storage))} This is the space reading from when the first copy failed.</p>` : ''}
       ${groupHtml}
     </div>
@@ -1276,6 +1291,9 @@ async function importFiles(fileList, { directory = false } = {}) {
   const problems = [];
   const retryFiles = [];
   let quotaHit = false;
+  let stallStop = false;
+  let stallMessage = '';
+  let stallStreak = 0;
   let done = 0;
   let storageAtFailure = null;
   const rememberStorage = async () => {
@@ -1284,24 +1302,55 @@ async function importFiles(fileList, { directory = false } = {}) {
     if (storageAtFailure) S.storage = storageAtFailure;
     return storageAtFailure;
   };
-  const saveAudio = async (id, file, mime) => {
+  const saveAudio = async (id, file, mime, note, gate) => {
     let last;
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (gate?.aborted || S.cancelImport) throw Object.assign(new Error('Import canceled'), { name: 'ImportCanceled' });
       try {
         if (attempt) await new Promise((resolve) => setTimeout(resolve, 300 * (2 ** (attempt - 1))));
         if (await opfs.opfsAvailable()) {
-          const size = await opfs.writeTrack(id, file);
+          const size = await opfs.writeTrack(id, file, note, gate);
           return { size, storage: 'opfs' };
         }
         const copied = new Blob([await file.arrayBuffer()], { type: mime });
+        if (note) note(copied.size);
         return { size: copied.size, storage: 'idb', blob: copied };
       } catch (err) {
         last = err;
-        try { await opfs.deleteTrack(id); } catch { /* nothing written */ }
-        if (!isTransientIOError(err) || attempt === 2) throw err;
+        await Promise.race([
+          opfs.deleteTrack(id).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 800)),
+        ]);
+        if (gate?.aborted || err?.name === 'StallError' || err?.name === 'ImportCanceled' || !isTransientIOError(err) || attempt === 2) throw err;
       }
     }
     throw last;
+  };
+  const copyWatched = (file, id, mime) => {
+    const gate = { aborted: false, reader: null, writable: null };
+    return watchJob({
+      stallMs: stallLimitMs(),
+      hardMs: hardTimeoutMs(file.size),
+      shouldStop: () => S.cancelImport,
+      onProgress: paintLive,
+      abort() {
+        gate.aborted = true;
+        try { gate.reader && gate.reader.cancel(); } catch { /* ignore */ }
+        try { gate.writable && gate.writable.abort(); } catch { /* ignore */ }
+      },
+      run: async (progress) => {
+        const ext = (file.name || '').split('.').pop().toLowerCase();
+        if (ext === 'm4a' || ext === 'm4b' || ext === 'm4p' || ext === 'mp4') {
+          const head = new Uint8Array(await file.slice(0, Math.min(file.size || 0, 64 * 1024)).arrayBuffer());
+          if (looksDRMProtected(head, ext)) throw Object.assign(new Error('DRM'), { name: 'DRMError' });
+        }
+        if (gate.aborted || S.cancelImport) throw Object.assign(new Error('Import canceled'), { name: 'ImportCanceled' });
+        const meta = await readMetadata(file);
+        if (gate.aborted || S.cancelImport) throw Object.assign(new Error('Import canceled'), { name: 'ImportCanceled' });
+        const saved = await saveAudio(id, file, mime, progress, gate);
+        return { meta, saved };
+      },
+    });
   };
   try {
     await rememberImport({ active: true, total: files.length, done: 0, added: 0, failed: 0, at: Date.now() });
@@ -1334,21 +1383,17 @@ async function importFiles(fileList, { directory = false } = {}) {
           retryFiles.push(...files.slice(i));
           break;
         }
-        const ext = path.split('.').pop().toLowerCase();
-        if (ext === 'm4a' || ext === 'm4b' || ext === 'm4p' || ext === 'mp4') {
-          const head = new Uint8Array(await file.slice(0, Math.min(file.size || 0, 512 * 1024)).arrayBuffer());
-          if (looksDRMProtected(head, ext)) {
-            problems.push({ path, reason: 'This file is DRM-protected, so Chrome can’t play it.', summary: 'This file is DRM-protected, so Chrome can’t play it.' });
-            continue;
-          }
-        }
         const identity = fileResumeKey(file, file.size || 0);
         if (file.size && fileKeys.has(identity)) {
           skipped += 1;
           continue;
         }
-        const meta = await readMetadata(file);
+        paintLive({ bytes: 0, waitingMs: 0, hardLeft: hardTimeoutMs(file.size), stallMs: stallLimitMs() });
         const id = crypto.randomUUID();
+        const copied = await copyWatched(file, id, decision.mime);
+        const meta = copied.meta;
+        const saved = copied.saved;
+        if (!saved.size) throw Object.assign(new Error('empty copy'), { name: 'EmptyFileError' });
         let artKey = '';
         if (meta.art?.data?.length) {
           try {
@@ -1363,8 +1408,6 @@ async function importFiles(fileList, { directory = false } = {}) {
             artKey = '';
           }
         }
-        const saved = await saveAudio(id, file, decision.mime);
-        if (!saved.size) throw Object.assign(new Error('empty copy'), { name: 'EmptyFileError' });
         const song = {
           id,
           title: String(meta.title || name).slice(0, 300),
@@ -1395,25 +1438,49 @@ async function importFiles(fileList, { directory = false } = {}) {
         fileKeys.add(identity);
         if (file.size && file.size !== saved.size) fileKeys.add(fileResumeKey(file, saved.size));
         added += 1;
+        stallStreak = 0;
+        paintLive(null);
       } catch (err) {
         console.error(path, err);
-        await rememberStorage();
-        if (isStorageFull(err)) {
-          quotaHit = true;
-          const explained = explainIOError(err);
-          problems.push({ path, reason: explained.summary, ...explained });
+        paintLive(null);
+        if (err?.name === 'DRMError') {
+          problems.push({ path, reason: 'This file is DRM-protected, so Chrome can’t play it.', summary: 'This file is DRM-protected, so Chrome can’t play it.' });
+          stallStreak = 0;
+        } else if (err?.name === 'ImportCanceled' || S.cancelImport) {
           retryFiles.push(...files.slice(i));
           break;
+        } else {
+          await rememberStorage();
+          if (isStorageFull(err)) {
+            quotaHit = true;
+            const explained = explainIOError(err);
+            problems.push({ path, reason: explained.summary, ...explained });
+            retryFiles.push(...files.slice(i));
+            break;
+          }
+          const explained = explainIOError(err);
+          problems.push({ path, reason: explained.summary, ...explained });
+          if (err?.name === 'StallError') {
+            stallStreak += 1;
+            if (stallStreak >= 5) {
+              stallStop = true;
+              const folder = folderOf(file) || 'this folder';
+              stallMessage = `Files in “${folder}” aren’t fully on your phone. Open the Files app, tap the folder, and keep it available offline, or choose a folder that is stored on the phone.`;
+              retryFiles.push(...files.slice(i));
+              break;
+            }
+            retryFiles.push(file);
+          } else {
+            stallStreak = 0;
+            retryFiles.push(file);
+          }
         }
-        const explained = explainIOError(err);
-        problems.push({ path, reason: explained.summary, ...explained });
-        retryFiles.push(file);
       }
       if ((i + 1) % 8 === 0) {
         rememberImport({ active: true, total: files.length, done: i + 1, added, failed: problems.length, at: Date.now() });
       }
     }
-    done = S.cancelImport || quotaHit ? done : files.length;
+    done = S.cancelImport || quotaHit || stallStop ? done : files.length;
   } finally {
     hideImport();
     await releaseWakeLock();
@@ -1423,7 +1490,7 @@ async function importFiles(fileList, { directory = false } = {}) {
   }
   reindex();
   picksStamp = -1;
-  const interrupted = S.cancelImport || quotaHit || done < files.length;
+  const interrupted = S.cancelImport || quotaHit || stallStop || done < files.length;
   S.importNote = interrupted ? { done, total: files.length } : null;
   S.retryFiles = retryFiles;
   await rememberImport({
@@ -1443,6 +1510,7 @@ async function importFiles(fileList, { directory = false } = {}) {
     problems,
     canceled: S.cancelImport,
     quotaHit,
+    stallMessage,
     directory,
     nested: stats.nestedFiles > 0,
     folderCount: stats.folderCount,
@@ -1454,6 +1522,7 @@ async function importFiles(fileList, { directory = false } = {}) {
   if (skipped) bits.push(`${skipped} already in the library`);
   if (problems.length) bits.push(`${problems.length} couldn’t be added`);
   if (quotaHit) bits.push('stopped because storage is full');
+  if (stallStop) bits.push('stopped because files were not on the phone');
   if (S.cancelImport) bits.push('stopped — choose the folder again to continue');
   toast(bits.join(' · '));
   if (problems.length || (directory && !stats.nestedFiles) || interrupted) openImportReport(report);
