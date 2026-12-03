@@ -75,9 +75,28 @@ export function stampPath(file, path) {
   return file;
 }
 
+/** Stable resume identity: folder path, file name, and size. Not lastModified. */
+export function resumeKey(path, name, size) {
+  const cleanPath = String(path || name || '').replace(/\\/g, '/');
+  const cleanName = String(name || cleanPath.split('/').pop() || '');
+  return `${cleanPath}\0${cleanName}\0${Number(size) || 0}`;
+}
+
+export function fileResumeKey(file, byteLength) {
+  const path = relativePath(file);
+  const name = file?.name || path.split('/').pop() || '';
+  const size = Number.isFinite(byteLength) ? byteLength : (file?.size || 0);
+  return resumeKey(path, name, size);
+}
+
+export function songResumeKey(song) {
+  const path = song?.path || song?.filename || '';
+  const name = song?.filename || String(path).split('/').pop() || '';
+  return resumeKey(path, name, song?.size || 0);
+}
+
 export function fileIdentity(file, byteLength) {
-  const size = Number.isFinite(byteLength) ? byteLength : (file.size || 0);
-  return `${relativePath(file)}\0${size}\0${file.lastModified || 0}`;
+  return fileResumeKey(file, byteLength);
 }
 
 export function folderOf(file) {
@@ -175,7 +194,7 @@ function readAllEntries(directory) {
 }
 
 /** Walk FileSystemEntry / webkitGetAsEntry nodes, including every nested folder. */
-export async function walkEntries(entries) {
+export async function walkEntries(entries, onFound) {
   const out = [];
   async function walk(entry, path) {
     if (!entry) return;
@@ -183,6 +202,7 @@ export async function walkEntries(entries) {
       const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
       stampPath(file, `${path}${file.name}`);
       out.push(file);
+      if (onFound) onFound(out.length, relativePath(file));
       return;
     }
     if (entry.isDirectory) {
@@ -196,8 +216,9 @@ export async function walkEntries(entries) {
 }
 
 /** File System Access directory handle. Recurses every subfolder. */
-export async function walkDirectoryHandle(handle, path = '') {
+export async function walkDirectoryHandle(handle, path = '', onFound, state) {
   const prefix = path || `${handle.name}/`;
+  const box = state || { n: 0 };
   const out = [];
   const iterator = handle.entries ? handle.entries() : handle.values();
   for await (const item of iterator) {
@@ -205,11 +226,14 @@ export async function walkDirectoryHandle(handle, path = '') {
     const name = Array.isArray(item) ? item[0] : child.name;
     if (!child) continue;
     if (child.kind === 'directory') {
-      out.push(...await walkDirectoryHandle(child, `${prefix}${name}/`));
+      const nested = await walkDirectoryHandle(child, `${prefix}${name}/`, onFound, box);
+      out.push(...nested);
     } else if (child.kind === 'file' || child.getFile) {
       const file = await child.getFile();
       stampPath(file, `${prefix}${file.name}`);
       out.push(file);
+      box.n += 1;
+      if (onFound) onFound(box.n, relativePath(file));
     }
   }
   return out;

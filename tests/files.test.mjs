@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decideAudio, describeIOError, folderStats, mergeFileLists, relativePath, stampPath, walkEntries } from '../js/files.js';
+import { decideAudio, describeIOError, fileResumeKey, folderStats, mergeFileLists, relativePath, songResumeKey, stampPath, walkEntries } from '../js/files.js';
 
 function file(name, type = '', path = '') {
   const f = new File([new Uint8Array([1, 2, 3])], name, { type });
@@ -85,6 +85,14 @@ test('nested folder walk visits every subfolder, in batches of 100', async () =>
   const stats = folderStats(found);
   assert.equal(stats.folderCount, 16);
   assert.equal(stats.nestedFiles, found.length);
+});
+
+test('resume key uses path, name, and size, not the modification time', () => {
+  const first = file('track.mp3', 'audio/mpeg', 'House/track.mp3');
+  const later = file('track.mp3', 'audio/mpeg', 'House/track.mp3');
+  assert.equal(fileResumeKey(first, 1200), fileResumeKey(later, 1200));
+  assert.notEqual(fileResumeKey(first, 1200), fileResumeKey(file('track.mp3', 'audio/mpeg', 'Techno/track.mp3'), 1200));
+  assert.equal(songResumeKey({ path: 'House/track.mp3', filename: 'track.mp3', size: 1200 }), fileResumeKey(first, 1200));
 });
 
 test('merge keeps same song names that live in different folders', () => {

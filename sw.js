@@ -1,6 +1,6 @@
-// App-shell cache. Ship the next release as music-v3 (and js/version.js) so
+// App-shell cache. Ship the next release as music-v4 (and js/version.js) so
 // activate() drops this cache instead of mixing old and new files.
-const CACHE_NAME = 'music-v2';
+const CACHE_NAME = 'music-v3';
 
 const ASSETS = [
   './',
@@ -21,12 +21,21 @@ const ASSETS = [
   './icons/icon-maskable-512.png',
 ];
 
+let importInProgress = false;
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(ASSETS))
-      .then(() => self.skipWaiting())
-  );
+  // Do not skipWaiting here. Activating a new worker mid-import can change
+  // which files the page receives. The page asks us to take over only when idle.
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)));
+});
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (data && data.type === 'importing') {
+    importInProgress = !!data.value;
+    return;
+  }
+  if (data === 'SKIP_WAITING' && !importInProgress) self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {

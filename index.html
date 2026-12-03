@@ -2,7 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <script>
+    (function () {
+      var vv = window.visualViewport;
+      var w = vv ? vv.width : window.innerWidth;
+      var h = vv ? vv.height : window.innerHeight;
+      var root = document.documentElement;
+      root.style.setProperty('--vvw', Math.round(w) + 'px');
+      root.style.setProperty('--vvh', Math.round(h) + 'px');
+      root.classList.toggle('is-wide', w >= 720);
+    })();
+  </script>
   <meta name="theme-color" content="#030303">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Offline music player for files you own.">
@@ -131,7 +142,20 @@
   </div>
 
   <div id="sheet" hidden></div>
-  <div id="overlay" hidden></div>
+  <div id="overlay" hidden>
+    <div class="modal import-modal" role="dialog" aria-labelledby="imp-title">
+      <h3 id="imp-title">Copying music</h3>
+      <p id="imp-name" class="s"></p>
+      <div class="bar" aria-hidden="true"><div id="imp-bar"></div></div>
+      <div class="imp-stats">
+        <div><b id="imp-added">0</b><span>Imported</span></div>
+        <div><b id="imp-left">0</b><span>Remaining</span></div>
+        <div><b id="imp-failed">0</b><span>Failed</span></div>
+      </div>
+      <p id="imp-count"></p>
+      <button class="pill" type="button" data-act="cancel-import">Cancel</button>
+    </div>
+  </div>
   <div id="toast" hidden role="status"></div>
   <div id="drop" hidden>Drop music to add it</div>
   <audio id="player-audio" preload="none"></audio>

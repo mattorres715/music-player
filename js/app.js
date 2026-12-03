@@ -3,8 +3,8 @@ import { readMetadata } from './id3.js';
 import * as db from './db.js';
 import { albumKeyOf, buildIndex, norm, searchLibrary } from './library.js';
 import {
-  decideAudio, describeIOError, fileIdentity, folderOf, folderStats, looksDRMProtected,
-  mergeFileLists, relativePath, walkDirectoryHandle, walkEntries,
+  decideAudio, describeIOError, fileResumeKey, folderOf, folderStats, looksDRMProtected,
+  mergeFileLists, relativePath, songResumeKey, walkDirectoryHandle, walkEntries,
 } from './files.js';
 import { createPlayer } from './player.js';
 import { createVirtual } from './virtual.js';
@@ -104,7 +104,11 @@ function toast(msg) {
 
 function reindex() {
   index = buildIndex(songs);
-  fileKeys = new Set(songs.map((s) => s.fileKey).filter(Boolean));
+  fileKeys = new Set();
+  for (const song of songs) {
+    fileKeys.add(songResumeKey(song));
+    if (song.fileKey) fileKeys.add(song.fileKey);
+  }
   artKeySet = new Set(songs.map((s) => s.artKey).filter(Boolean));
 }
 
@@ -360,13 +364,21 @@ function emptyLibrary() {
     <button class="pill solid" data-act="add">Add music</button></div>`;
 }
 
+function screenWidth() {
+  return Math.round(window.visualViewport?.width || window.innerWidth || document.documentElement.clientWidth || 390);
+}
+
 function renderHome() {
-  if (!songs.length) { view.innerHTML = emptyLibrary(); return; }
+  const resume = S.importNote
+    ? `<p class="resume-note">Import stopped at ${S.importNote.done} of ${S.importNote.total}. Choose the same folder to continue. Songs already copied are skipped.</p>`
+    : '';
+  if (!songs.length) { view.innerHTML = resume + emptyLibrary(); return; }
   const recent = index.recent.slice(0, 12);
-  const picks = quickPicks().slice(0, window.innerWidth >= 720 ? 12 : 8);
+  const picks = quickPicks().slice(0, screenWidth() >= 720 ? 12 : 8);
   const albums = index.albumList.slice(0, 24);
   const artists = index.artistList.slice(0, 24);
   view.innerHTML = `
+    ${resume}
     <section><div class="sec-h"><h2>Recently added</h2></div><div class="hrow">${recent.map((s) => songCard(s, 'recent')).join('')}</div></section>
     <section><div class="sec-h"><h2>Quick picks</h2><button class="icon-round" data-act="shuffle-all" aria-label="Shuffle library">${ic('i-play')}</button></div>
       <div class="qp">${picks.map((s) => `<div class="qp-cell">${songRow(s, { ctx: 'picks' })}</div>`).join('')}</div></section>
@@ -1068,31 +1080,73 @@ async function hashArt(bytes) {
   return (h >>> 0).toString(16);
 }
 
-function showImport(total) {
+function showImport() {
   const overlay = $('overlay');
   overlay.hidden = false;
-  overlay.innerHTML = `<div class="modal" role="dialog" aria-label="Import progress"><h3>Copying music into the app</h3>
-    <p id="imp-name" class="s"></p><div class="bar"><div id="imp-bar"></div></div>
-    <p id="imp-count"></p><p id="imp-tally" class="s"></p><button class="pill" data-act="cancel-import">Cancel</button></div>`;
-  paintImport(0, total, '', 0, 0);
+  const title = $('imp-title');
+  if (title) title.textContent = 'Copying music';
+  paintImport(0, 0, 'Starting…', 0, 0);
 }
 
 function paintImport(done, total, name, added, failed) {
   const bar = $('imp-bar');
   const label = $('imp-count');
   const file = $('imp-name');
-  const tally = $('imp-tally');
-  if (!bar) return;
-  const pct = total ? Math.round((done / total) * 100) : 0;
-  bar.style.width = `${pct}%`;
-  if (label) label.textContent = total ? `${done} of ${total}` : 'Looking through folders…';
+  const addedEl = $('imp-added');
+  const leftEl = $('imp-left');
+  const failedEl = $('imp-failed');
+  const remaining = Math.max(0, (total || 0) - (done || 0));
+  const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  if (bar) bar.style.width = `${pct}%`;
+  if (label) label.textContent = total ? `${done} of ${total}` : (name || '');
   if (file) file.textContent = name || '';
-  if (tally) tally.textContent = `Saved ${added} · couldn’t add ${failed}`;
+  if (addedEl) addedEl.textContent = String(added);
+  if (leftEl) leftEl.textContent = String(total ? remaining : 0);
+  if (failedEl) failedEl.textContent = String(failed);
 }
 
 function hideImport() {
   $('overlay').hidden = true;
-  $('overlay').innerHTML = '';
+}
+
+function paintFrame() {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
+}
+
+let wakeLock = null;
+async function acquireWakeLock() {
+  try {
+    if (!navigator.wakeLock?.request) return;
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener?.('release', () => { wakeLock = null; });
+  } catch {
+    wakeLock = null;
+  }
+}
+
+async function releaseWakeLock() {
+  try { await wakeLock?.release(); } catch { /* already released */ }
+  wakeLock = null;
+}
+
+function postServiceWorker(message) {
+  const sw = navigator.serviceWorker;
+  if (!sw) return;
+  sw.controller?.postMessage(message);
+  sw.getRegistration?.().then((reg) => {
+    reg?.waiting?.postMessage(message);
+    reg?.installing?.postMessage(message);
+  }).catch(() => {});
+}
+
+function setImportingFlag(active) {
+  postServiceWorker({ type: 'importing', value: active });
+}
+
+async function rememberImport(session) {
+  try { await db.setKV('importSession', session); } catch { /* the songs themselves are the resume record */ }
 }
 
 function openImportReport(report) {
@@ -1115,6 +1169,22 @@ function openImportReport(report) {
     <div class="sheet-actions"><button class="pill solid sm" data-act="close-sheet">Done</button></div>`);
 }
 
+function bytesAsFile(bytes, name, path, mime) {
+  return {
+    name,
+    size: bytes.byteLength,
+    type: mime,
+    webkitRelativePath: path,
+    slice(start, end) {
+      const from = start || 0;
+      const to = end == null ? bytes.byteLength : end;
+      const view = bytes.subarray(from, to);
+      const copy = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
+      return { arrayBuffer: async () => copy };
+    },
+  };
+}
+
 async function copyAudioBytes(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!bytes.byteLength) {
@@ -1130,43 +1200,56 @@ async function importFiles(fileList, { directory = false } = {}) {
   if (!files.length) { toast('No files found'); return null; }
   if (importing) { toast('Still adding music'); return null; }
   importing = true;
+  setImportingFlag(true);
   S.cancelImport = false;
   const stats = folderStats(files);
-  showImport(files.length);
+  showImport();
+  await acquireWakeLock();
   let added = 0;
   let skipped = 0;
   const problems = [];
   let quotaHit = false;
+  let done = 0;
   try {
+    await rememberImport({ active: true, total: files.length, done: 0, added: 0, failed: 0, at: Date.now() });
     for (let i = 0; i < files.length; i++) {
       if (S.cancelImport) break;
       const file = files[i];
       const path = relativePath(file);
+      const name = file.name || path.split('/').pop() || 'audio';
+      done = i;
       paintImport(i, files.length, path, added, problems.length);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await paintFrame();
+      if (window.__IMPORT_PAUSE_MS) await new Promise((resolve) => setTimeout(resolve, window.__IMPORT_PAUSE_MS));
+      const earlyKey = fileResumeKey(file, file.size || 0);
+      if ((file.size || 0) > 0 && fileKeys.has(earlyKey)) {
+        skipped += 1;
+        continue;
+      }
       const decision = decideAudio(file);
       if (!decision.accept) {
         problems.push({ path, reason: decision.reason });
         continue;
       }
       try {
-        const bytes = await copyAudioBytes(file);
-        if (looksDRMProtected(bytes, path.split('.').pop().toLowerCase())) {
+        let bytes = await copyAudioBytes(file);
+        const ext = path.split('.').pop().toLowerCase();
+        if (looksDRMProtected(bytes, ext)) {
           problems.push({ path, reason: 'This file is DRM-protected, so Chrome can’t play it.' });
+          bytes = null;
           continue;
         }
-        const identity = fileIdentity(file, bytes.byteLength);
-        if (fileKeys.has(identity)) { skipped += 1; continue; }
-        const typed = new File([bytes], file.name || path.split('/').pop() || 'audio', {
-          type: decision.mime,
-          lastModified: file.lastModified || Date.now(),
-        });
-        try { Object.defineProperty(typed, 'webkitRelativePath', { value: path }); } catch { /* ignore */ }
-        const meta = await readMetadata(typed);
+        const identity = fileResumeKey(file, bytes.byteLength);
+        if (fileKeys.has(identity)) {
+          skipped += 1;
+          bytes = null;
+          continue;
+        }
+        const meta = await readMetadata(bytesAsFile(bytes, name, path, decision.mime));
         const id = crypto.randomUUID();
         let artKey = '';
         if (meta.art?.data?.length) {
-          const artBytes = meta.art.data;
+          const artBytes = meta.art.data.slice();
           artKey = await hashArt(artBytes);
           if (!artKeySet.has(artKey)) {
             await db.putArt({ key: artKey, blob: new Blob([artBytes], { type: meta.art.mime || 'image/jpeg' }), mime: meta.art.mime || 'image/jpeg' });
@@ -1176,14 +1259,14 @@ async function importFiles(fileList, { directory = false } = {}) {
         const audioBlob = new Blob([bytes], { type: decision.mime });
         const song = {
           id,
-          title: String(meta.title || file.name || 'Unknown').slice(0, 300),
+          title: String(meta.title || name).slice(0, 300),
           artist: String(meta.artist || 'Unknown artist').slice(0, 300),
           album: String(meta.album || folderOf(file) || 'Unknown album').slice(0, 300),
           albumArtist: String(meta.albumArtist || '').slice(0, 300),
           track: meta.track || 0,
           disc: meta.disc || 0,
           year: meta.year || '',
-          filename: file.name || path,
+          filename: name,
           path,
           fileKey: identity,
           mime: decision.mime,
@@ -1193,15 +1276,11 @@ async function importFiles(fileList, { directory = false } = {}) {
           duration: 0,
         };
         await db.putSongAndAudio(song, audioBlob);
-        const stored = await db.getAudio(id);
-        if (!stored || stored.size !== audioBlob.size || stored instanceof File) {
-          await db.deleteAudio(id).catch(() => {});
-          await db.deleteSong(id).catch(() => {});
-          throw new Error('empty copy');
-        }
         songs.push(song);
         fileKeys.add(identity);
+        fileKeys.add(fileResumeKey(file, file.size || bytes.byteLength));
         added += 1;
+        bytes = null;
       } catch (err) {
         console.error(path, err);
         problems.push({ path, reason: describeIOError(err) });
@@ -1210,13 +1289,30 @@ async function importFiles(fileList, { directory = false } = {}) {
           break;
         }
       }
+      if ((i + 1) % 8 === 0) {
+        rememberImport({ active: true, total: files.length, done: i + 1, added, failed: problems.length, at: Date.now() });
+      }
     }
+    done = S.cancelImport || quotaHit ? done : files.length;
   } finally {
-    importing = false;
     hideImport();
+    await releaseWakeLock();
+    importing = false;
+    setImportingFlag(false);
+    postServiceWorker('SKIP_WAITING');
   }
   reindex();
   picksStamp = -1;
+  const interrupted = S.cancelImport || quotaHit || done < files.length;
+  S.importNote = interrupted ? { done, total: files.length } : null;
+  await rememberImport({
+    active: !!interrupted,
+    total: files.length,
+    done,
+    added,
+    failed: problems.length,
+    at: Date.now(),
+  });
   showView({ scroll: false });
   await refreshStorage();
   const report = {
@@ -1228,12 +1324,14 @@ async function importFiles(fileList, { directory = false } = {}) {
     directory,
     nested: stats.nestedFiles > 0,
     folderCount: stats.folderCount,
+    interrupted,
   };
   const bits = [`Added ${added} song${added === 1 ? '' : 's'}`];
-  if (problems.length) bits.push(`${problems.length} couldn’t be added`);
   if (skipped) bits.push(`${skipped} already in the library`);
+  if (problems.length) bits.push(`${problems.length} couldn’t be added`);
+  if (S.cancelImport) bits.push('stopped — choose the folder again to continue');
   toast(bits.join(' · '));
-  if (problems.length || (directory && !stats.nestedFiles)) openImportReport(report);
+  if (problems.length || (directory && !stats.nestedFiles) || interrupted) openImportReport(report);
   return report;
 }
 
@@ -1245,15 +1343,22 @@ async function collectDropped(dt) {
   return mergeFileLists(walked, [...(dt.files || [])]);
 }
 
-async function filesFromDirectoryInput(input) {
+async function filesFromDirectoryInput(input, onFound) {
   const listed = [...(input.files || [])];
   const entries = input.webkitEntries ? [...input.webkitEntries] : [];
   let walked = [];
   if (entries.length) {
-    try { walked = await walkEntries(entries); } catch (err) { console.warn('folder walk failed', err); }
+    try { walked = await walkEntries(entries, onFound); } catch (err) { console.warn('folder walk failed', err); }
   }
   input.value = '';
   return mergeFileLists(walked, listed);
+}
+
+function noteFound(count, path) {
+  const name = $('imp-name');
+  const label = $('imp-count');
+  if (name) name.textContent = path || '';
+  if (label) label.textContent = `Found ${count} files`;
 }
 
 async function ensureLiked() {
@@ -1408,11 +1513,16 @@ async function pickFolder() {
   if (typeof window.showDirectoryPicker === 'function') {
     try {
       const handle = await window.showDirectoryPicker({ mode: 'read', id: 'music-library' });
-      const files = await walkDirectoryHandle(handle);
+      showImport();
+      paintImport(0, 0, 'Reading folders…', 0, 0);
+      setImportingFlag(true);
+      const files = await walkDirectoryHandle(handle, '', noteFound);
       if (files.length) await importFiles(files, { directory: true });
-      else toast('That folder is empty');
+      else { setImportingFlag(false); hideImport(); toast('That folder is empty'); }
       return;
     } catch (err) {
+      setImportingFlag(false);
+      hideImport();
       if (err && err.name === 'AbortError') return;
       console.warn('directory picker failed', err);
     }
@@ -1426,9 +1536,19 @@ fileInput.addEventListener('change', () => {
   if (files.length) importFiles(files, { directory: false });
 });
 dirInput.addEventListener('change', async () => {
-  const files = await filesFromDirectoryInput(dirInput);
-  if (files.length) importFiles(files, { directory: true });
-  else toast('That folder has no files');
+  showImport();
+  paintImport(0, 0, 'Reading folders…', 0, 0);
+  setImportingFlag(true);
+  try {
+    const files = await filesFromDirectoryInput(dirInput, noteFound);
+    if (files.length) await importFiles(files, { directory: true });
+    else { setImportingFlag(false); hideImport(); toast('That folder has no files'); }
+  } catch (err) {
+    console.error(err);
+    setImportingFlag(false);
+    hideImport();
+    toast('Couldn’t read that folder');
+  }
 });
 
 let dragDepth = 0;
@@ -1458,20 +1578,46 @@ document.addEventListener('drop', async (event) => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && player) db.setKV('player', player.snapshot()).catch(() => {});
+  if (document.visibilityState === 'visible' && importing) acquireWakeLock();
+  if (document.visibilityState === 'visible') syncScreen();
 });
 
+function syncScreen() {
+  const vv = window.visualViewport;
+  const w = Math.round(vv?.width || window.innerWidth || 0);
+  const h = Math.round(vv?.height || window.innerHeight || 0);
+  if (!w || !h) return;
+  const root = document.documentElement;
+  root.style.setProperty('--vvw', `${w}px`);
+  root.style.setProperty('--vvh', `${h}px`);
+  root.style.setProperty('--vv-top', `${Math.round(vv?.offsetTop || 0)}px`);
+  root.style.setProperty('--vv-left', `${Math.round(vv?.offsetLeft || 0)}px`);
+  const wideNow = w >= 720;
+  root.classList.toggle('is-wide', wideNow);
+  const layoutW = root.clientWidth;
+  const meta = document.querySelector('meta[name="viewport"]');
+  if (meta && (layoutW > w + 24 || Math.abs(window.innerWidth - w) > 24)) {
+    const next = `width=${w}, initial-scale=1, minimum-scale=1, viewport-fit=cover, interactive-widget=resizes-content`;
+    if (meta.content !== next) meta.content = next;
+  }
+  if (wideNow !== wide) {
+    wide = wideNow;
+    if (S.npOpen) bindQueue();
+  }
+  S.virtual?.paint();
+  if (S.npOpen && queueVirtual) queueVirtual.paint();
+}
+
 let resizeTimer = 0;
-window.addEventListener('resize', () => {
+function onViewportChange() {
+  syncScreen();
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => {
-    const now = window.matchMedia('(min-width: 720px)').matches;
-    S.virtual?.paint();
-    if (now !== wide) {
-      wide = now;
-      if (S.npOpen) bindQueue();
-    }
-  }, 80);
-});
+  resizeTimer = setTimeout(syncScreen, 60);
+}
+window.addEventListener('resize', onViewportChange);
+window.visualViewport?.addEventListener('resize', onViewportChange);
+window.visualViewport?.addEventListener('scroll', onViewportChange);
+screen.orientation?.addEventListener?.('change', () => setTimeout(syncScreen, 80));
 
 async function init() {
   try {
@@ -1486,6 +1632,8 @@ async function init() {
     view.innerHTML = `<div class="empty"><h2>Storage unavailable</h2><p>Music saves your library with IndexedDB. Private windows sometimes block that.</p></div>`;
     return;
   }
+  const savedImport = await db.getKV('importSession');
+  if (savedImport?.active) S.importNote = { done: savedImport.done || 0, total: savedImport.total || 0 };
   const savedSort = await db.getKV('sort');
   if (savedSort === 'artist' || savedSort === 'recent' || savedSort === 'title') S.songSort = savedSort;
   player = createPlayer({
@@ -1515,9 +1663,15 @@ async function init() {
   db.persistStorage().then(async (ok) => { S.persisted = ok || await db.isPersisted(); });
   showView({ scroll: true });
   paintMini();
+  syncScreen();
   $('boot').hidden = true;
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).catch(() => {});
+    navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' })
+      .then(() => { if (!importing) postServiceWorker('SKIP_WAITING'); })
+      .catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      // A new worker can take fetches, but never reload over an import or an open library.
+    });
   }
   window.__music = {
     version: APP_VERSION,
@@ -1526,6 +1680,7 @@ async function init() {
     get player() { return player; },
     get lastReport() { return S.lastReport; },
     importFiles,
+    syncScreen,
   };
 }
 
