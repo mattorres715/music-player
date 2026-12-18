@@ -140,6 +140,7 @@ fun MusicApp(vm: PlayerViewModel) {
         Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime)),
     ) {
         val window = maxWidth
+        val viewport = maxHeight
         val rail = window >= 600.dp
         val side = window >= 840.dp && vm.now.hasMedia
         val contentWidth = window - (if (rail) 80.dp else 0.dp) - (if (side) 400.dp else 0.dp)
@@ -163,7 +164,7 @@ fun MusicApp(vm: PlayerViewModel) {
             }
             if (side) {
                 Box(Modifier.width(400.dp).fillMaxHeight().background(Bg)) {
-                    NowPlaying(vm, wide = false, side = true, onClose = { vm.npOpen = false }, onMenu = {
+                    NowPlaying(vm, wide = false, side = true, viewport = viewport, onClose = { vm.npOpen = false }, onMenu = {
                         vm.now.songId?.let { id -> vm.library.index.byId[id] }?.let { menuSong = it }
                     })
                 }
@@ -172,7 +173,7 @@ fun MusicApp(vm: PlayerViewModel) {
 
         if (overlay) {
             Box(Modifier.fillMaxSize().background(Bg)) {
-                NowPlaying(vm, wide = window >= 720.dp, side = false, onClose = { vm.npOpen = false }, onMenu = {
+                NowPlaying(vm, wide = window >= 720.dp, side = false, viewport = viewport, onClose = { vm.npOpen = false }, onMenu = {
                     vm.now.songId?.let { id -> vm.library.index.byId[id] }?.let { menuSong = it }
                 })
             }
@@ -187,8 +188,8 @@ fun MusicApp(vm: PlayerViewModel) {
     }
 
     if (adding) {
-        ModalBottomSheet(onDismissRequest = { adding = false }, containerColor = Sheet) {
-            Text("Add music", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        ModalBottomSheet(onDismissRequest = { adding = false }, containerColor = Sheet, contentColor = Color.White) {
+            Text("Add music", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             SheetRow(Icons.Filled.Refresh, "Rescan Music folder") {
                 adding = false
                 vm.refresh()
@@ -210,11 +211,11 @@ fun MusicApp(vm: PlayerViewModel) {
     val playlistId = (vm.screen as? Screen.Playlist)?.id
     if (song != null) {
         val shown = vm.library.index.show(song)
-        ModalBottomSheet(onDismissRequest = { menuSong = null }, containerColor = Sheet) {
+        ModalBottomSheet(onDismissRequest = { menuSong = null }, containerColor = Sheet, contentColor = Color.White) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Cover(song, shown.title, Modifier.size(48.dp), corner = 4.dp)
                 Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                    Text(shown.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(shown.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(shown.artist, color = Dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -230,10 +231,11 @@ fun MusicApp(vm: PlayerViewModel) {
                     vm.removeFromPlaylist(playlistId, song.id)
                 }
             }
-            Text("Add to playlist", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            Text("Add to playlist", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             vm.library.playlists.filter { !it.system }.forEach { playlist ->
                 Text(
                     playlist.name,
+                    color = Color.White,
                     modifier = Modifier.fillMaxWidth().clickable {
                         menuSong = null
                         vm.addToPlaylist(playlist.id, song.id)
@@ -254,13 +256,13 @@ fun MusicApp(vm: PlayerViewModel) {
         AlertDialog(
             onDismissRequest = { creating = false },
             containerColor = Sheet,
-            title = { Text("New playlist") },
+            title = { Text("New playlist", color = Color.White) },
             text = {
                 TextField(
                     value = newName,
                     onValueChange = { newName = it },
                     singleLine = true,
-                    placeholder = { Text("Playlist name") },
+                    placeholder = { Text("Playlist name", color = Color(0xFF8D8D8D)) },
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = Bg,
                         unfocusedContainerColor = Bg,
@@ -286,7 +288,7 @@ fun MusicApp(vm: PlayerViewModel) {
         AlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = Sheet,
-            title = { Text("Delete ${playlist.name}?") },
+            title = { Text("Delete ${playlist.name}?", color = Color.White) },
             text = { Text("The songs stay on the phone. Only the playlist is removed.", color = Dim) },
             confirmButton = {
                 TextButton(onClick = {
@@ -329,7 +331,7 @@ private fun SheetRow(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
         Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onClick).padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, modifier = Modifier.size(22.dp))
-        Text(label, modifier = Modifier.padding(start = 16.dp), fontSize = 15.sp)
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
+        Text(label, color = Color.White, modifier = Modifier.padding(start = 16.dp), fontSize = 15.sp)
     }
 }

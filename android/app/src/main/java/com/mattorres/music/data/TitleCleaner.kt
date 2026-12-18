@@ -23,6 +23,7 @@ object TitleCleaner {
     )
     private val edges = Regex("""^(?:[-–—|]\s*)+|(?:\s*[-–—|])+$""")
     private val spaces = Regex("""\s{2,}""")
+    private val wrapUnderscore = Regex("""^_+|_+$""")
     private val leadingNumber = Regex("""^\d{1,3}\s*[-._)]\s+""")
     private val artistTitle = Regex("""^(.+?)\s+[-–—]\s+(.+)$""")
     private val missingArtists = setOf(
@@ -33,6 +34,8 @@ object TitleCleaner {
         "<unknown artist>",
         "null",
     )
+
+    fun isMissingName(raw: String?): Boolean = raw?.trim()?.lowercase().orEmpty() in missingArtists
 
     fun canonicalArtist(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
@@ -51,18 +54,36 @@ object TitleCleaner {
         while (text != prev && guard < 8) {
             prev = text
             for (pattern in noise) text = pattern.replace(text, " ")
+            text = unwrapUnderscores(text)
             text = edges.replace(spaces.replace(text, " ").trim(), "").trim()
             guard += 1
         }
-        return text
+        return unwrapUnderscores(text).trim()
+    }
+
+    /**
+     * `_Got Me Singing_` → `Got Me Singing`. Internal underscores stay, so a
+     * timestamp like `20260929_152346` is left alone. If the whole name was
+     * wrapped in underscores, separators inside it become spaces.
+     */
+    private fun unwrapUnderscores(value: String): String {
+        val trimmed = value.trim()
+        val wrapped = trimmed.startsWith('_') || trimmed.endsWith('_')
+        val bare = wrapUnderscore.replace(trimmed, "").trim()
+        if (!wrapped) return bare
+        return spaces.replace(bare.replace('_', ' '), " ").trim()
     }
 
     fun splitArtistTitle(value: String?): Pair<String, String>? {
         val text = leadingNumber.replace(cleanTrackText(value), "")
+        return splitCore(text) ?: splitCore(spaces.replace(text.replace('_', ' '), " ").trim())
+    }
+
+    private fun splitCore(text: String): Pair<String, String>? {
         val match = artistTitle.find(text) ?: return null
         val artist = match.groupValues[1].trim()
         val title = cleanTrackText(match.groupValues[2])
-        if (artist.isEmpty() || title.isEmpty() || artist.equals("unknown artist", ignoreCase = true)) return null
+        if (artist.isEmpty() || title.isEmpty() || isMissingName(artist)) return null
         return artist to title
     }
 
@@ -107,8 +128,5 @@ object TitleCleaner {
         return DisplayFields(shownTitle, shownArtist, shownAlbum)
     }
 
-    private fun unknownArtist(artist: String): Boolean {
-        val trimmed = artist.trim()
-        return trimmed.isEmpty() || trimmed.equals("unknown artist", ignoreCase = true)
-    }
+    private fun unknownArtist(artist: String): Boolean = isMissingName(artist)
 }

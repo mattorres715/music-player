@@ -7,10 +7,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -64,6 +66,8 @@ import com.mattorres.music.playback.ArtworkLoader
 import com.mattorres.music.ui.theme.Bg
 import com.mattorres.music.ui.theme.Dim
 import com.mattorres.music.ui.theme.Elev
+import com.mattorres.music.ui.theme.Ink
+import com.mattorres.music.ui.theme.Muted
 import com.mattorres.music.ui.theme.YtRed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -87,9 +91,9 @@ fun paneFor(contentWidth: Dp) = Pane(
     },
     songCols = if (contentWidth >= 700.dp) 2 else 1,
     pickCols = when {
-        contentWidth >= 1100.dp -> 4
-        contentWidth >= 700.dp -> 3
-        else -> 2
+        contentWidth >= 1100.dp -> 2
+        contentWidth >= 760.dp -> 2
+        else -> 1
     },
     wide = contentWidth >= 700.dp,
 )
@@ -103,6 +107,7 @@ fun Cover(
     circle: Boolean = false,
     liked: Boolean = false,
     showEq: Boolean = false,
+    monogram: Boolean = false,
     maxPx: Int = 256,
 ) {
     val shape = if (circle) CircleShape else RoundedCornerShape(corner)
@@ -116,17 +121,28 @@ fun Cover(
         }
         image = bitmap?.asImageBitmap()
     }
+    val hue = hueOf(seed.ifBlank { "?" })
     Box(
         modifier.clip(shape).background(
-            if (liked) Brush.linearGradient(listOf(Color(0xFFFF0033), Color(0xFF6D0014)))
-            else Brush.linearGradient(listOf(hsl(hueOf(seed), 0.32f, 0.26f), hsl(hueOf(seed), 0.32f, 0.26f))),
+            if (liked) Brush.linearGradient(listOf(Color(0xFFFF2D55), Color(0xFF6D0014)))
+            else Brush.linearGradient(
+                listOf(
+                    hsl(hue, 0.62f, 0.46f),
+                    hsl((hue + 32f) % 360f, 0.58f, 0.16f),
+                ),
+            ),
         ),
         contentAlignment = Alignment.Center,
     ) {
         if (liked) {
-            Icon(Icons.Filled.Favorite, null, tint = Color.White, modifier = Modifier.fillMaxSize(0.46f))
+            Icon(Icons.Filled.Favorite, null, tint = Ink, modifier = Modifier.fillMaxSize(0.46f))
         } else if (image == null) {
-            Icon(Icons.Filled.MusicNote, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.fillMaxSize(0.42f))
+            val letter = seed.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString()
+            if (monogram && letter != null) {
+                Text(letter, color = Ink, fontWeight = FontWeight.Bold, fontSize = 64.sp)
+            } else {
+                Icon(Icons.Filled.MusicNote, null, tint = Ink.copy(alpha = 0.92f), modifier = Modifier.fillMaxSize(0.42f))
+            }
         } else {
             androidx.compose.foundation.Image(
                 bitmap = image!!,
@@ -167,6 +183,7 @@ fun SongRow(
     playing: Boolean,
     onPlay: () -> Unit,
     onMenu: () -> Unit,
+    showMenu: Boolean = true,
 ) {
     Row(
         Modifier
@@ -175,19 +192,84 @@ fun SongRow(
             .clip(RoundedCornerShape(4.dp))
             .background(if (active) Color.White.copy(alpha = 0.06f) else Color.Transparent)
             .clickable(onClick = onPlay)
-            .padding(start = 12.dp),
+            .padding(start = 12.dp, end = if (showMenu) 0.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Cover(song, shown.title, Modifier.size(48.dp), corner = 4.dp, showEq = active && playing)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(shown.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (active) YtRed else Color.White)
-            Text(shown.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, color = Dim)
+            Text(
+                shown.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (active) YtRed else Ink,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    shown.artist,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 13.sp,
+                    color = Muted,
+                )
+                if (song.durationMs > 0) {
+                    Text(
+                        formatTime(song.durationMs),
+                        color = Dim,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
         }
-        if (song.durationMs > 0) {
-            Text(formatTime(song.durationMs), color = Dim, fontSize = 12.sp, modifier = Modifier.width(52.dp), textAlign = TextAlign.End)
+        if (showMenu) {
+            androidx.compose.material3.IconButton(onClick = onMenu, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.MoreVert, "More", tint = Ink)
+            }
         }
-        androidx.compose.material3.IconButton(onClick = onMenu, modifier = Modifier.size(40.dp)) {
-            Icon(Icons.Filled.MoreVert, "More")
+    }
+}
+
+/**
+ * Song rows that stay readable in a split Fold pane. Narrow panes page one
+ * column at 88% of the measured width so the next page peeks. A second column
+ * appears only once each one is at least 340dp.
+ */
+@Composable
+fun SongColumns(
+    songs: List<Song>,
+    modifier: Modifier = Modifier,
+    pageSize: Int = 4,
+    row: @Composable (Song) -> Unit,
+) {
+    if (songs.isEmpty()) return
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val width = maxWidth.value
+        val columns = songColumnCount(width)
+        if (columns == 1) {
+            val pages = songs.chunked(pageSize)
+            val pageWidth = quickPickPageWidth(width, pages.size).dp
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                pages.forEachIndexed { index, page ->
+                    if (index > 0) Spacer(Modifier.width(8.dp))
+                    Column(Modifier.width(pageWidth)) {
+                        page.forEach { song -> row(song) }
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth()) {
+                songs.chunked(columns).forEach { group ->
+                    Row(Modifier.fillMaxWidth()) {
+                        group.forEach { song ->
+                            Box(Modifier.weight(1f)) { row(song) }
+                        }
+                        repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
         }
     }
 }
@@ -218,7 +300,8 @@ fun MediaCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
+            color = Ink,
             textAlign = if (circle) TextAlign.Center else TextAlign.Start,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -228,7 +311,7 @@ fun MediaCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontSize = 13.sp,
-                color = Dim,
+                color = Muted,
                 textAlign = if (circle) TextAlign.Center else TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -242,10 +325,10 @@ fun SectionHeader(title: String, pad: Dp, action: String? = null, onAction: (() 
         Modifier.fillMaxWidth().padding(start = pad, end = pad, top = 22.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, modifier = Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
+        Text(title, modifier = Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp, color = Ink)
         if (trailing != null) trailing()
         if (action != null && onAction != null) {
-            Text(action, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.clickable(onClick = onAction).padding(6.dp))
+            Text(action, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.clickable(onClick = onAction).padding(6.dp))
         }
     }
 }
@@ -280,6 +363,7 @@ fun EmptyLibrary(hasPermission: Boolean, onAllow: () -> Unit, onPick: () -> Unit
         Spacer(Modifier.height(16.dp))
         Text(
             if (hasPermission) "Nothing in the Music folder yet" else "Play the music on this phone",
+            color = Ink,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
@@ -325,7 +409,7 @@ fun SideTabs(tab: Screen, onTab: (Screen) -> Unit) {
 
 @Composable
 private fun TabHit(label: String, icon: ImageVector, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val color = if (selected) Color.White else Color(0xFF909090)
+    val color = if (selected) Ink else Dim
     Column(
         modifier.clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -343,8 +427,16 @@ fun MiniPlayer(vm: PlayerViewModel, onOpen: () -> Unit) {
     val song = now.songId?.let { vm.library.index.byId[it] }
     val liked = now.songId?.let(vm::isLiked) == true
     val fraction = if (vm.durationMs > 0) (vm.positionMs.toFloat() / vm.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-    Column(Modifier.fillMaxWidth().height(64.dp).background(Elev)) {
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Color(0xFF3A3A3A))) {
+    val accent = rememberTrackAccent(song, now.title.ifBlank { "Music" })
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .height(62.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.95f), Elev))),
+    ) {
+        Box(Modifier.fillMaxWidth().height(2.dp).background(Ink.copy(alpha = 0.28f))) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(YtRed))
         }
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -352,38 +444,67 @@ fun MiniPlayer(vm: PlayerViewModel, onOpen: () -> Unit) {
                 Modifier.weight(1f).fillMaxHeight().clickable(onClick = onOpen).padding(start = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Cover(song, now.title.ifBlank { "Music" }, Modifier.size(48.dp), corner = 4.dp)
+                Cover(song, now.title.ifBlank { "Music" }, Modifier.size(44.dp), corner = 6.dp)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(now.title.ifBlank { "Music" }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(now.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Dim)
+                    Text(
+                        now.title.ifBlank { "Music" },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Ink,
+                    )
+                    Text(now.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Muted)
                 }
             }
             androidx.compose.material3.IconButton(onClick = { now.songId?.let(vm::toggleLike) }) {
                 Icon(
                     if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     "Like",
-                    tint = if (liked) YtRed else Color.White,
+                    tint = if (liked) YtRed else Ink,
                 )
             }
             androidx.compose.material3.IconButton(onClick = vm::toggle) {
-                Icon(if (now.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (now.playing) "Pause" else "Play")
+                Icon(
+                    if (now.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    if (now.playing) "Pause" else "Play",
+                    tint = Ink,
+                )
             }
         }
     }
 }
 
 @Composable
-fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
-    Box(
+fun Chip(text: String, on: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
+    val bg = if (on) Ink else Color(0xFF272727)
+    val fg = if (on) Color(0xFF111111) else Ink
+    Row(
         Modifier
             .height(32.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (on) Color.White else Color.Transparent)
-            .border(1.dp, if (on) Color.White else Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+            .background(bg)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(text, color = if (on) Bg else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(16.dp))
+        Text(text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
+}
+
+@Composable
+fun rememberTrackAccent(song: Song?, seed: String): Color {
+    val context = LocalContext.current
+    var accent by remember(song?.id, seed) { mutableStateOf(fallbackAccent(seed)) }
+    LaunchedEffect(song?.id, song?.uri, song?.albumId, seed) {
+        accent = fallbackAccent(song?.title?.ifBlank { seed } ?: seed)
+        val current = song ?: return@LaunchedEffect
+        val bitmap = withContext(Dispatchers.IO) {
+            ArtworkLoader.bitmap(context, current.id, current.uri, current.albumId, 48)
+        } ?: return@LaunchedEffect
+        accent = Color(ArtworkLoader.accentArgb(bitmap))
+    }
+    return accent
 }

@@ -21,6 +21,10 @@ test('strips youtube and bracket noise but keeps feat, remix, and live', () => {
   assert.equal(cleanTrackText('Song (feat. X)'), 'Song (feat. X)');
   assert.equal(cleanTrackText('Song (Remix)'), 'Song (Remix)');
   assert.equal(cleanTrackText('Song (Live)'), 'Song (Live)');
+  assert.equal(cleanTrackText('_Got Me Singing_'), 'Got Me Singing');
+  assert.equal(cleanTrackText('_Got_Me_Singing_'), 'Got Me Singing');
+  assert.equal(cleanTrackText('_Got Me Singing_ - YouTube'), 'Got Me Singing');
+  assert.equal(cleanTrackText('20260929_152346'), '20260929_152346');
 });
 
 test('uses Artist - Title only when the artist is missing', () => {
@@ -86,6 +90,22 @@ test('uses Artist - Title only when the artist is missing', () => {
   }, false);
   assert.equal(off.title, 'If I Was Your Man - YouTube');
   assert.equal(off.artist, 'Unknown artist');
+
+  const wrapped = displayFields({
+    title: '_Got Me Singing_',
+    artist: 'Jaafar Jackson',
+    filename: '_Got Me Singing_.mp3',
+  });
+  assert.equal(wrapped.title, 'Got Me Singing');
+  assert.equal(wrapped.artist, 'Jaafar Jackson');
+
+  const unknownTag = displayFields({
+    title: 'Jaafar Jackson - Got Me Singing',
+    artist: '<unknown>',
+    filename: 'Jaafar Jackson - Got Me Singing.mp3',
+  });
+  assert.equal(unknownTag.artist, 'Jaafar Jackson');
+  assert.equal(unknownTag.title, 'Got Me Singing');
 });
 
 test('search matches the cleaned title and the original text', () => {

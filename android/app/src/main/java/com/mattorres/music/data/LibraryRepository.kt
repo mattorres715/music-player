@@ -124,7 +124,7 @@ class LibraryRepository(private val context: Context) {
                 val (folderKey, folderName) = folderFromRelative(relative)
                 val title = cursor.getString(iTitle)?.takeIf { it.isNotBlank() }
                     ?: name.substringBeforeLast('.', name)
-                out += Song(
+                val song = Song(
                     id = "ms:$id",
                     uri = android.content.ContentUris.withAppendedId(base, id).toString(),
                     title = title,
@@ -148,6 +148,7 @@ class LibraryRepository(private val context: Context) {
                     addedAt = if (added in 1..9_999_999_999L) added * 1000 else added,
                     sizeBytes = cursor.getLong(iSize).coerceAtLeast(0),
                 )
+                out += enrich(song, fromFolder = false)
             }
         }
         return out
@@ -201,23 +202,32 @@ class LibraryRepository(private val context: Context) {
                     val folderName = path.substringAfterLast('/').ifBlank { label }
                     val size = if (iSize >= 0) cursor.getLong(iSize) else 0L
                     val modified = if (iModified >= 0) cursor.getLong(iModified) else 0L
-                    out += Song(
-                        id = "saf:$docUri",
-                        uri = docUri.toString(),
-                        title = name.substringBeforeLast('.', name),
-                        artist = "Unknown artist",
-                        album = "",
-                        albumArtist = "",
-                        filename = name,
-                        folderKey = folderKey,
-                        folderName = folderName,
-                        addedAt = modified,
-                        sizeBytes = size.coerceAtLeast(0),
+                    out += enrich(
+                        Song(
+                            id = "saf:$docUri",
+                            uri = docUri.toString(),
+                            title = name.substringBeforeLast('.', name),
+                            artist = "Unknown artist",
+                            album = "",
+                            albumArtist = "",
+                            filename = name,
+                            folderKey = folderKey,
+                            folderName = folderName,
+                            addedAt = modified,
+                            sizeBytes = size.coerceAtLeast(0),
+                        ),
+                        fromFolder = true,
                     )
                 }
             }
         }
         return out
+    }
+
+    private fun enrich(song: Song, fromFolder: Boolean): Song {
+        if (!shouldReadTags(song, fromFolder)) return song
+        val tags = TagReader.read(context, Uri.parse(song.uri)) ?: return song
+        return applyTags(song, tags)
     }
 
     companion object {

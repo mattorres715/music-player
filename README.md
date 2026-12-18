@@ -1,6 +1,6 @@
 # Music
 
-Offline music player for files you already own. The phone install is a native Android app (**Music v7**). The site is still the mobile-first PWA styled after the YouTube Music Android app: dark theme, bottom navigation, shelves, a mini player, and a full-screen now playing view. Nothing is streamed.
+Offline music player for files you already own. The phone install is a native Android app (**Music v8**). The site is still the mobile-first PWA styled after the YouTube Music Android app: dark theme, bottom navigation, shelves, a mini player, and a full-screen now playing view. Nothing is streamed.
 
 ## Android app
 
@@ -8,7 +8,7 @@ The Android app reads songs straight from the device. It does not copy them into
 
 The layout follows the same dark YouTube Music style on a narrow cover screen, a nearly square unfolded foldable, and a tablet.
 
-Download `music-player-v7.apk` from the [Music for Android](https://github.com/mattorres715/music-player/releases/tag/music-android) release, or from the **Build Android APK** workflow artifacts. Open the file on the phone and allow install from that source. Then:
+Download `music-player-v8.apk` from the [Music for Android](https://github.com/mattorres715/music-player/releases/tag/music-android) release, or from the **Build Android APK** workflow artifacts. Open the file on the phone and allow install from that source. Then:
 
 1. Open Music and allow music access and notifications.
 2. Songs already in the Music folder show up. Use **Add music → Pick a folder** for another directory, and **Rescan** after copying new files onto the phone.

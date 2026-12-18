@@ -28,6 +28,10 @@ class TitleCleanerTest {
         assertEquals("Song (feat. X)", TitleCleaner.cleanTrackText("Song (feat. X)"))
         assertEquals("Song (Remix)", TitleCleaner.cleanTrackText("Song (Remix)"))
         assertEquals("Song (Live)", TitleCleaner.cleanTrackText("Song (Live)"))
+        assertEquals("Got Me Singing", TitleCleaner.cleanTrackText("_Got Me Singing_"))
+        assertEquals("Got Me Singing", TitleCleaner.cleanTrackText("_Got_Me_Singing_"))
+        assertEquals("Got Me Singing", TitleCleaner.cleanTrackText("_Got Me Singing_ - YouTube"))
+        assertEquals("20260929_152346", TitleCleaner.cleanTrackText("20260929_152346"))
     }
 
     @Test
@@ -103,6 +107,33 @@ class TitleCleanerTest {
         )
         assertEquals("If I Was Your Man - YouTube", off.title)
         assertEquals("Unknown artist", off.artist)
+
+        val wrapped = TitleCleaner.displayFields(
+            "_Got Me Singing_",
+            "Jaafar Jackson",
+            "",
+            "_Got Me Singing_.mp3",
+        )
+        assertEquals("Got Me Singing", wrapped.title)
+        assertEquals("Jaafar Jackson", wrapped.artist)
+
+        val unknownTag = TitleCleaner.displayFields(
+            "Jaafar Jackson - Got Me Singing",
+            "<unknown>",
+            "",
+            "Jaafar Jackson - Got Me Singing.mp3",
+        )
+        assertEquals("Jaafar Jackson", unknownTag.artist)
+        assertEquals("Got Me Singing", unknownTag.title)
+
+        val underscoredFile = TitleCleaner.displayFields(
+            "Jaafar_Jackson_-_Got_Me_Singing",
+            "<unknown>",
+            "",
+            "Jaafar_Jackson_-_Got_Me_Singing.mp3",
+        )
+        assertEquals("Jaafar Jackson", underscoredFile.artist)
+        assertEquals("Got Me Singing", underscoredFile.title)
     }
 
     @Test
