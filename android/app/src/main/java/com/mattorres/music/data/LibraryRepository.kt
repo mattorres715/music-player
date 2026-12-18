@@ -1,0 +1,249 @@
+package com.mattorres.music.data
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import java.io.File
+
+data class ScanResult(val songs: List<Song>, val warnings: List<String>)
+
+class LibraryRepository(private val context: Context) {
+    fun scan(trees: List<String>): ScanResult {
+        val songs = LinkedHashMap<String, Song>()
+        val dedupe = HashSet<String>()
+        val warnings = ArrayList<String>()
+        if (Permissions.hasAudio(context)) {
+            try {
+                for (song in queryMediaStore()) add(songs, dedupe, song)
+            } catch (_: Exception) {
+                warnings += "The Music folder scan failed. Try Rescan."
+            }
+        }
+        for (tree in trees) {
+            try {
+                for (song in queryTree(Uri.parse(tree))) add(songs, dedupe, song)
+            } catch (_: Exception) {
+                warnings += "Couldn't read a picked folder. Pick it again from Settings."
+            }
+        }
+        return ScanResult(songs.values.toList(), warnings.distinct())
+    }
+
+    private fun add(songs: LinkedHashMap<String, Song>, dedupe: MutableSet<String>, song: Song) {
+        if (song.sizeBytes > 0) {
+            val key = song.filename.lowercase() + "|" + song.sizeBytes
+            if (!dedupe.add(key)) return
+        }
+        songs.putIfAbsent(song.id, song)
+    }
+
+    private fun queryMediaStore(): List<Song> {
+        val collection = if (Build.VERSION.SDK_INT >= 29) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+        val columns = mutableListOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.TRACK,
+            MediaStore.Audio.Media.YEAR,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.IS_MUSIC,
+        )
+        val modern = Build.VERSION.SDK_INT >= 29
+        if (modern) {
+            columns += MediaStore.Audio.Media.RELATIVE_PATH
+            columns += MediaStore.Audio.Media.VOLUME_NAME
+        } else {
+            columns += MediaStore.Audio.Media.DATA
+        }
+        if (Build.VERSION.SDK_INT >= 30) columns += MediaStore.Audio.Media.ALBUM_ARTIST
+
+        val selection: String
+        val args: Array<String>
+        if (modern) {
+            selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+            args = arrayOf("Music/%")
+        } else {
+            selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DATA} LIKE ?"
+            args = arrayOf("%/Music/%")
+        }
+
+        val out = ArrayList<Song>()
+        context.contentResolver.query(collection, columns.toTypedArray(), selection, args, null)?.use { cursor ->
+            val iId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val iTitle = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val iArtist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val iAlbum = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val iName = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            val iDuration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val iAlbumId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            val iTrack = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
+            val iYear = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
+            val iAdded = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            val iSize = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            val iMime = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val iMusic = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_MUSIC)
+            val iRelative = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            val iData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val iVolume = cursor.getColumnIndex(MediaStore.Audio.Media.VOLUME_NAME)
+            val iAlbumArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(iName) ?: ""
+                val mime = cursor.getString(iMime) ?: ""
+                if (!AudioFiles.isAudio(name, mime)) continue
+                val relative = when {
+                    iRelative >= 0 -> cursor.getString(iRelative) ?: ""
+                    iData >= 0 -> relativeFromData(cursor.getString(iData) ?: "")
+                    else -> ""
+                }
+                val isMusic = cursor.getInt(iMusic) != 0
+                val inMusic = relative.startsWith("Music", ignoreCase = true) ||
+                    relative.contains("/Music/", ignoreCase = true)
+                if (!isMusic && !inMusic) continue
+                val id = cursor.getLong(iId)
+                val volume = if (iVolume >= 0) cursor.getString(iVolume) else null
+                val base = if (Build.VERSION.SDK_INT >= 29 && !volume.isNullOrBlank()) {
+                    MediaStore.Audio.Media.getContentUri(volume)
+                } else {
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                }
+                val trackRaw = cursor.getInt(iTrack)
+                val year = cursor.getInt(iYear)
+                val added = cursor.getLong(iAdded)
+                val (folderKey, folderName) = folderFromRelative(relative)
+                val title = cursor.getString(iTitle)?.takeIf { it.isNotBlank() }
+                    ?: name.substringBeforeLast('.', name)
+                out += Song(
+                    id = "ms:$id",
+                    uri = android.content.ContentUris.withAppendedId(base, id).toString(),
+                    title = title,
+                    artist = TitleCleaner.canonicalArtist(cursor.getString(iArtist)),
+                    album = TitleCleaner.canonicalAlbum(cursor.getString(iAlbum)),
+                    albumArtist = if (iAlbumArtist >= 0) {
+                        TitleCleaner.canonicalArtist(cursor.getString(iAlbumArtist)).let {
+                            if (it == "Unknown artist") "" else it
+                        }
+                    } else {
+                        ""
+                    },
+                    filename = name.ifBlank { title },
+                    folderKey = folderKey,
+                    folderName = folderName,
+                    durationMs = cursor.getLong(iDuration).coerceAtLeast(0),
+                    albumId = cursor.getLong(iAlbumId),
+                    track = if (trackRaw > 0) trackRaw % 1000 else 0,
+                    disc = if (trackRaw >= 1000) trackRaw / 1000 else 0,
+                    year = if (year > 0) year.toString() else "",
+                    addedAt = if (added in 1..9_999_999_999L) added * 1000 else added,
+                    sizeBytes = cursor.getLong(iSize).coerceAtLeast(0),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun queryTree(treeUri: Uri): List<Song> {
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val label = folderLabel(treeUri)
+        val out = ArrayList<Song>()
+        val stack = ArrayDeque<Pair<String, String>>()
+        stack.add(rootId to "")
+        while (stack.isNotEmpty()) {
+            val (docId, path) = stack.removeLast()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            context.contentResolver.query(
+                children,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val iId = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val iName = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val iMime = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val iSize = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val iModified = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                while (cursor.moveToNext()) {
+                    if (iId < 0) continue
+                    val id = cursor.getString(iId) ?: continue
+                    val name = if (iName >= 0) cursor.getString(iName).orEmpty() else ""
+                    val mime = if (iMime >= 0) cursor.getString(iMime).orEmpty() else ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        val next = when {
+                            path.isEmpty() && name.isEmpty() -> ""
+                            path.isEmpty() -> name
+                            name.isEmpty() -> path
+                            else -> "$path/$name"
+                        }
+                        stack.add(id to next)
+                        continue
+                    }
+                    if (!AudioFiles.isAudio(name, mime)) continue
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                    val folderKey = path.ifBlank { label }
+                    val folderName = path.substringAfterLast('/').ifBlank { label }
+                    val size = if (iSize >= 0) cursor.getLong(iSize) else 0L
+                    val modified = if (iModified >= 0) cursor.getLong(iModified) else 0L
+                    out += Song(
+                        id = "saf:$docUri",
+                        uri = docUri.toString(),
+                        title = name.substringBeforeLast('.', name),
+                        artist = "Unknown artist",
+                        album = "",
+                        albumArtist = "",
+                        filename = name,
+                        folderKey = folderKey,
+                        folderName = folderName,
+                        addedAt = modified,
+                        sizeBytes = size.coerceAtLeast(0),
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    companion object {
+        fun folderLabel(uri: Uri): String {
+            val decoded = Uri.decode(uri.lastPathSegment ?: return "Folder").substringAfter(':').trim('/')
+            return decoded.substringAfterLast('/').ifBlank { decoded.ifBlank { "Folder" } }
+        }
+
+        fun folderFromRelative(relative: String): Pair<String, String> {
+            val trimmed = relative.trim().trim('/')
+            if (trimmed.isEmpty()) return "Music" to "Music"
+            val name = trimmed.substringAfterLast('/').ifBlank { "Music" }
+            return trimmed to name
+        }
+
+        fun relativeFromData(data: String): String {
+            val normalized = data.replace('\\', '/')
+            val marker = "/Music/"
+            val index = normalized.indexOf(marker, ignoreCase = true)
+            if (index >= 0) {
+                val rest = normalized.substring(index + 1)
+                val parent = rest.substringBeforeLast('/', "")
+                return if (parent.isEmpty()) "Music" else parent
+            }
+            val parent = File(normalized).parent?.replace('\\', '/') ?: return ""
+            return parent.substringAfterLast('/')
+        }
+    }
+}

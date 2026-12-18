@@ -1,0 +1,82 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: android-apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${RUNNER_TEMP}/android-sdk"
+          mkdir -p "${SDK}/cmdline-tools"
+          curl -fsSL -o /tmp/cmdtools.zip "https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip"
+          unzip -q /tmp/cmdtools.zip -d "${SDK}/cmdline-tools"
+          mv "${SDK}/cmdline-tools/cmdline-tools" "${SDK}/cmdline-tools/latest"
+          yes | "${SDK}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK}" --licenses >/dev/null || true
+          "${SDK}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${SDK}" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0" "platform-tools"
+          # Hosted runners already set ANDROID_SDK_ROOT to a different SDK.
+          # AGP refuses to build when the two paths disagree.
+          echo "ANDROID_HOME=${SDK}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${SDK}" >> "${GITHUB_ENV}"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests and debug APK
+        working-directory: android
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
+        run: chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace
+
+      - name: Name the APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk music-player-v7.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: music-player-v7
+          path: music-player-v7.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag=music-android
+          cat > /tmp/release-notes.md <<'EOF'
+          Installable Music v7 APK for Android phones and tablets, including Galaxy Z Fold and Galaxy Tab.
+
+          Download `music-player-v7.apk` and open it to install. Allow music access, then play files from the Music folder. Use Pick a folder for anything stored somewhere else, and Rescan after you add songs.
+
+          Songs are read from normal phone storage. The app does not copy them, so Android will not wipe the library.
+
+          On Samsung, set Music → Battery → Unrestricted so playback continues on a long drive. Lock screen, notification, and Bluetooth controls are the system media session.
+          EOF
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" music-player-v7.apk --clobber
+            gh release edit "$tag" --title "Music for Android" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$tag" music-player-v7.apk --title "Music for Android" --notes-file /tmp/release-notes.md --latest=false
+          fi
