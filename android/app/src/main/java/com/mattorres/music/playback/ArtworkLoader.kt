@@ -33,6 +33,33 @@ object ArtworkLoader {
         missing.clear()
     }
 
+    /** A dark tint sampled from album art, safe to use as a backdrop. */
+    fun accentArgb(bitmap: Bitmap): Int {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return 0xFF4A1520.toInt()
+        var r = 0L
+        var g = 0L
+        var b = 0L
+        var n = 0
+        val xs = intArrayOf(w / 6, w / 2, (w * 5) / 6).map { it.coerceIn(0, w - 1) }
+        val ys = intArrayOf(h / 6, h / 2, (h * 5) / 6).map { it.coerceIn(0, h - 1) }
+        for (y in ys) {
+            for (x in xs) {
+                val pixel = bitmap.getPixel(x, y)
+                r += android.graphics.Color.red(pixel)
+                g += android.graphics.Color.green(pixel)
+                b += android.graphics.Color.blue(pixel)
+                n += 1
+            }
+        }
+        if (n == 0) return 0xFF4A1520.toInt()
+        val rr = ((r / n) * 0.42f).toInt().coerceIn(32, 130)
+        val gg = ((g / n) * 0.30f).toInt().coerceIn(8, 72)
+        val bb = ((b / n) * 0.30f).toInt().coerceIn(10, 84)
+        return android.graphics.Color.rgb(rr, gg, bb)
+    }
+
     fun bitmap(context: Context, songId: String, sourceUri: String, albumId: Long, maxPx: Int): Bitmap? {
         val key = "$songId@$maxPx"
         bitmaps.get(key)?.let { return it }

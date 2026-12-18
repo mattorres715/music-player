@@ -107,6 +107,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     var stackDepth by mutableIntStateOf(0)
         private set
     var chip by mutableStateOf("songs")
+    var homeChip by mutableStateOf("all")
     var sort by mutableStateOf(prefs.sort)
     var query by mutableStateOf("")
     var npOpen by mutableStateOf(false)

@@ -3,6 +3,25 @@ package com.mattorres.music.ui
 import android.net.Uri
 import kotlin.math.abs
 
+/**
+ * How many song-row columns fit. Each column needs at least 340dp so a title
+ * never collapses to a letter. Narrow, phone, and split-screen panes stay at 1.
+ */
+fun songColumnCount(widthDp: Float): Int {
+    if (widthDp <= 0f) return 1
+    return (widthDp / 340f).toInt().coerceIn(1, 3)
+}
+
+/**
+ * Width of one Quick picks page. A single narrow column is 88% of the pane so
+ * the next page peeks in, matching YouTube Music. Wide panes that fit real
+ * columns, and a lone page, use the full width.
+ */
+fun quickPickPageWidth(widthDp: Float, pageCount: Int): Float {
+    if (pageCount <= 1 || songColumnCount(widthDp) > 1) return widthDp
+    return widthDp * 0.88f
+}
+
 fun formatTime(ms: Long): String {
     val total = (ms.coerceAtLeast(0L) / 1000L).toInt()
     val hours = total / 3600
@@ -36,6 +55,14 @@ fun hueOf(seed: String): Float {
         hash *= 16777619u
     }
     return (hash % 360u).toFloat()
+}
+
+/** Warm fallback when a track has no embedded art to sample. */
+fun fallbackAccent(seed: String): androidx.compose.ui.graphics.Color {
+    if (seed.isBlank()) return androidx.compose.ui.graphics.Color(0xFF4A1520)
+    val hue = hueOf(seed)
+    val mixed = (hue * 0.22f + 352f * 0.78f) % 360f
+    return hsl(mixed, 0.55f, 0.16f)
 }
 
 fun hsl(h: Float, s: Float, l: Float): androidx.compose.ui.graphics.Color {

@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -54,6 +55,7 @@ import com.mattorres.music.data.Song
 import com.mattorres.music.ui.theme.Dim
 import com.mattorres.music.ui.theme.Elev
 import com.mattorres.music.ui.theme.Faint
+import com.mattorres.music.ui.theme.Ink
 import com.mattorres.music.ui.theme.YtRed
 
 @Composable
@@ -73,7 +75,7 @@ fun ExploreScreen(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
         val query = vm.query.trim()
         if (query.isEmpty()) {
             Column(Modifier.padding(pane.pad)) {
-                Text("Search your library", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Search your library", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text("Find songs, albums, and artists stored on this device.", color = Dim)
                 val liked = vm.library.playlists.firstOrNull { it.id == "liked" }
@@ -88,7 +90,7 @@ fun ExploreScreen(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
         val result = index.search(query)
         if (result.songs.isEmpty() && result.albums.isEmpty() && result.artists.isEmpty()) {
             Column(Modifier.padding(pane.pad)) {
-                Text("No matches", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("No matches", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text("Nothing in your library matches “$query”.", color = Dim)
             }
             return
@@ -144,9 +146,9 @@ fun LibraryScreen(
     val chips = listOf("songs" to "Songs", "albums" to "Albums", "artists" to "Artists", "folders" to "Folders", "playlists" to "Playlists")
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = pane.pad, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Library", modifier = Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("Library", color = Ink, modifier = Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Pill("Add music", true, onAdd)
-            IconButton(onClick = { vm.open(Screen.Settings) }) { Icon(Icons.Filled.Settings, "Settings") }
+            IconButton(onClick = { vm.open(Screen.Settings) }) { Icon(Icons.Filled.Settings, "Settings", tint = Ink) }
         }
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(start = pane.pad, end = pane.pad, bottom = 8.dp),
@@ -182,7 +184,7 @@ private fun SongIndex(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit, o
             Spacer(Modifier.weight(1f))
             Text("Shuffle", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.clickable { vm.shuffleAll() }.padding(8.dp))
         }
-        LazyVerticalGrid(columns = GridCells.Fixed(pane.songCols), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
+        LazyVerticalGrid(columns = GridCells.Adaptive(340.dp), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
             items(songs, key = { it.id }) { song ->
                 SongRow(song, vm.library.index.show(song), song.id == vm.now.songId, vm.now.playing, {
                     vm.play(songs, song.id, false)
@@ -254,7 +256,7 @@ private fun FolderGrid(vm: PlayerViewModel, pane: Pane) {
             ) {
                 Cover(art, folder.name, Modifier.size(48.dp), corner = 4.dp)
                 Column(Modifier.padding(start = 12.dp)) {
-                    Text(folder.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(folder.name, color = Ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${folder.songIds.size} songs", color = Dim, fontSize = 13.sp)
                 }
             }
@@ -270,8 +272,8 @@ private fun PlaylistIndex(vm: PlayerViewModel, onCreate: () -> Unit) {
             Modifier.fillMaxWidth().height(64.dp).clickable(onClick = onCreate).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Filled.Add, null)
-            Text("New playlist", modifier = Modifier.padding(start = 12.dp), fontWeight = FontWeight.Bold)
+            Icon(Icons.Filled.Add, null, tint = Ink)
+            Text("New playlist", color = Ink, modifier = Modifier.padding(start = 12.dp), fontWeight = FontWeight.Bold)
         }
         lists.forEach { playlist -> PlaylistLine(vm, playlist) }
         Spacer(Modifier.height(24.dp))
@@ -370,7 +372,7 @@ fun PlaylistScreen(vm: PlayerViewModel, id: String, pane: Pane, onMenu: (Song) -
                     onShuffle = { vm.play(songs, null, true) },
                     enabled = songs.isNotEmpty(),
                     extra = if (!playlist.system) {
-                        { IconButton(onClick = { onDelete(playlist) }) { Icon(Icons.Filled.Delete, "Delete playlist") } }
+                        { IconButton(onClick = { onDelete(playlist) }) { Icon(Icons.Filled.Delete, "Delete playlist", tint = Ink) } }
                     } else null,
                 )
             }
@@ -400,7 +402,7 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
         BackTitle("Settings", vm::back)
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Section("Storage")
-            Text("${songs.size} songs · ${formatBytes(bytes)} on this device", lineHeight = 20.sp)
+            Text("${songs.size} songs · ${formatBytes(bytes)} on this device", color = Ink, lineHeight = 20.sp)
             Spacer(Modifier.height(8.dp))
             Text(
                 "Audio stays in the Music folder and any folder you pick. Music does not copy it into private app storage, so Android will not evict it when the phone is low on space.",
@@ -421,10 +423,20 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
             Section("Library")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Clean up titles", fontWeight = FontWeight.Bold)
+                    Text("Clean up titles", color = Ink, fontWeight = FontWeight.Bold)
                     Text("Hides “- YouTube”, “(Official Audio)”, and similar junk. Tags on the files stay as they are.", color = Dim, fontSize = 13.sp)
                 }
-                Switch(checked = vm.library.cleanTitles, onCheckedChange = vm::setClean)
+                Switch(
+                    checked = vm.library.cleanTitles,
+                    onCheckedChange = vm::setClean,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Ink,
+                        checkedTrackColor = YtRed,
+                        uncheckedThumbColor = Ink,
+                        uncheckedTrackColor = Color(0xFF3A3A3A),
+                        uncheckedBorderColor = Dim,
+                    ),
+                )
             }
             Spacer(Modifier.height(12.dp))
             Pill(if (vm.library.scanning) "Scanning…" else "Rescan", false, vm::refresh, enabled = !vm.library.scanning)
@@ -432,8 +444,8 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
             Pill("Pick a folder", true, onPick)
             vm.library.folders.forEach { uri ->
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(folderCaption(uri), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = { vm.removeFolder(uri) }) { Icon(Icons.Filled.Close, "Remove folder") }
+                    Text(folderCaption(uri), color = Ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = { vm.removeFolder(uri) }) { Icon(Icons.Filled.Close, "Remove folder", tint = Ink) }
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -445,7 +457,7 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
             )
             Spacer(Modifier.height(8.dp))
             Pill("Allow background playback", false, onBattery)
-            Text("Music v7", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
+            Text("Music v8", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
         }
     }
 }
@@ -525,7 +537,7 @@ private fun HeroCopy(
     start: Boolean,
 ) {
     Column(horizontalAlignment = if (start) Alignment.Start else Alignment.CenterHorizontally) {
-        Text(title, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(title, color = Ink, fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (subtitle.isNotBlank()) Text(subtitle, color = Color(0xFFCCCCCC), modifier = Modifier.padding(top = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (meta.isNotBlank()) Text(meta, color = Dim, modifier = Modifier.padding(top = 4.dp))
         Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -546,7 +558,7 @@ private fun PlaylistLine(vm: PlayerViewModel, playlist: Playlist) {
     ) {
         Cover(if (playlist.system) null else art, playlist.name, Modifier.size(48.dp), corner = 4.dp, liked = playlist.system)
         Column(Modifier.padding(start = 12.dp)) {
-            Text(playlist.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(playlist.name, color = Ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("$count songs", color = Dim, fontSize = 13.sp)
         }
     }
@@ -555,19 +567,19 @@ private fun PlaylistLine(vm: PlayerViewModel, playlist: Playlist) {
 @Composable
 private fun BackTitle(title: String, onBack: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Ink) }
+        Text(title, color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun GroupLabel(text: String) {
-    Text(text, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp))
+    Text(text, color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp))
 }
 
 @Composable
 private fun Section(text: String) {
-    Text(text, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp, top = 4.dp))
+    Text(text, color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp, top = 4.dp))
 }
 
 @Composable
@@ -590,7 +602,7 @@ private fun SortText(text: String, on: Boolean, onClick: () -> Unit) {
 private fun Missing(title: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         BackTitle("", onBack)
-        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp))
+        Text(title, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp))
     }
 }
 

@@ -113,8 +113,7 @@ class LibraryIndex(
 
         private fun albumArtistOf(song: Song, fields: DisplayFields, clean: Boolean): String {
             val raw = song.albumArtist.trim()
-            val unknown = raw.isEmpty() || raw.equals("unknown artist", ignoreCase = true)
-            if (unknown) return fields.artist.ifBlank { "Unknown artist" }
+            if (TitleCleaner.isMissingName(raw)) return fields.artist.ifBlank { "Unknown artist" }
             return if (clean) TitleCleaner.cleanTrackText(raw).ifBlank { fields.artist } else raw
         }
 

@@ -14,8 +14,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF030303.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(0xFF030303.toInt()),
+            statusBarStyle = SystemBarStyle.dark(0xFF0F0F0F.toInt()),
+            navigationBarStyle = SystemBarStyle.dark(0xFF0F0F0F.toInt()),
         )
         setContent {
             MusicTheme {

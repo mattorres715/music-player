@@ -22,25 +22,40 @@ export function cleanTrackText(value) {
       pattern.lastIndex = 0;
       text = text.replace(pattern, ' ');
     }
+    text = unwrapUnderscores(text);
     text = text.replace(/\s{2,}/g, ' ').trim();
     text = text.replace(/^(?:[-–—|]\s*)+|(?:\s*[-–—|])+$/g, '').trim();
   }
-  return text;
+  return unwrapUnderscores(text).trim();
 }
+
+function unwrapUnderscores(value) {
+  const trimmed = String(value || '').trim();
+  const wrapped = trimmed.startsWith('_') || trimmed.endsWith('_');
+  const bare = trimmed.replace(/^_+|_+$/g, '').trim();
+  if (!wrapped) return bare;
+  return bare.replace(/_/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+const MISSING = new Set(['', 'unknown', 'unknown artist', '<unknown>', '<unknown artist>', 'null']);
 
 export function splitArtistTitle(value) {
   let text = cleanTrackText(value);
   text = text.replace(/^\d{1,3}\s*[-._)]\s+/, '');
+  return splitCore(text) || splitCore(text.replace(/_/g, ' ').replace(/\s{2,}/g, ' ').trim());
+}
+
+function splitCore(text) {
   const match = text.match(/^(.+?)\s+[-–—]\s+(.+)$/);
   if (!match) return null;
   const artist = match[1].trim();
   const title = cleanTrackText(match[2]);
-  if (!artist || !title || /^unknown artist$/i.test(artist)) return null;
+  if (!artist || !title || MISSING.has(artist.toLowerCase())) return null;
   return { artist, title };
 }
 
 function unknownArtist(artist) {
-  return !String(artist || '').trim() || /^unknown artist$/i.test(String(artist).trim());
+  return MISSING.has(String(artist || '').trim().toLowerCase());
 }
 
 export function displayFields(song, clean = true) {
