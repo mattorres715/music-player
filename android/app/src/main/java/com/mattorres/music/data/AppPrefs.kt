@@ -80,6 +80,18 @@ class AppPrefs(context: Context) {
             .apply()
     }
 
+    var lastPlayerError: String?
+        get() = prefs.getString(PLAYER_ERROR, null)
+        set(value) {
+            prefs.edit().putString(PLAYER_ERROR, value).apply()
+        }
+
+    var lastScanError: String?
+        get() = prefs.getString(SCAN_ERROR, null)
+        set(value) {
+            prefs.edit().putString(SCAN_ERROR, value).apply()
+        }
+
     private fun liked() = Playlist(id = LIKED, name = "Liked songs", songIds = emptyList(), system = true)
 
     private companion object {
@@ -89,5 +101,7 @@ class AppPrefs(context: Context) {
         const val QUEUE_INDEX = "qIndex"
         const val QUEUE_POS = "qPos"
         const val LIKED = "liked"
+        const val PLAYER_ERROR = "playerError"
+        const val SCAN_ERROR = "scanError"
     }
 }

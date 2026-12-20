@@ -50,12 +50,12 @@ jobs:
         run: chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace
 
       - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk music-player-v8.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk music-player-v9.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: music-player-v8
-          path: music-player-v8.apk
+          name: music-player-v9
+          path: music-player-v9.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -66,17 +66,17 @@ jobs:
           set -euo pipefail
           tag=music-android
           cat > /tmp/release-notes.md <<'EOF'
-          Installable Music v8 APK for Android phones and tablets, including Galaxy Z Fold and Galaxy Tab.
+          Installable Music v9 APK for Android phones and tablets, including Galaxy Z Fold and Galaxy Tab.
 
-          Download `music-player-v8.apk` and open it to install. Allow music access, then play files from the Music folder. Use Pick a folder for anything stored somewhere else, and Rescan after you add songs.
+          Download `music-player-v9.apk` and open it to install. Allow music access, then play files from the Music folder. Use Pick a folder for anything stored somewhere else, and Rescan after you add songs.
 
           Songs are read from normal phone storage. The app does not copy them, so Android will not wipe the library.
 
           On Samsung, set Music → Battery → Unrestricted so playback continues on a long drive. Lock screen, notification, and Bluetooth controls are the system media session.
           EOF
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" music-player-v8.apk --clobber
+            gh release upload "$tag" music-player-v9.apk --clobber
             gh release edit "$tag" --title "Music for Android" --notes-file /tmp/release-notes.md
           else
-            gh release create "$tag" music-player-v8.apk --title "Music for Android" --notes-file /tmp/release-notes.md --latest=false
+            gh release create "$tag" music-player-v9.apk --title "Music for Android" --notes-file /tmp/release-notes.md --latest=false
           fi

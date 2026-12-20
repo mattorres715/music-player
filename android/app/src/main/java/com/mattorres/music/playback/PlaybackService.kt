@@ -20,6 +20,79 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            ensureSession()
+        } catch (error: Throwable) {
+            PlaybackDiagnostics.playerStartError = PlayerRecovery.describe(error)
+            PlaybackDiagnostics.serviceReady = false
+            try {
+                ensureSession()
+            } catch (retry: Throwable) {
+                PlaybackDiagnostics.playerStartError = PlayerRecovery.describe(retry)
+            }
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        if (session == null) {
+            try {
+                ensureSession()
+            } catch (error: Throwable) {
+                PlaybackDiagnostics.playerStartError = PlayerRecovery.describe(error)
+            }
+        }
+        return session
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val exo = player
+        val ongoing = exo != null &&
+            exo.playWhenReady &&
+            exo.mediaItemCount > 0 &&
+            exo.playbackState != Player.STATE_ENDED
+        if (!ongoing) stopSelf()
+    }
+
+    override fun onDestroy() {
+        try {
+            session?.release()
+        } catch (_: Throwable) {
+        }
+        try {
+            player?.release()
+        } catch (_: Throwable) {
+        }
+        session = null
+        player = null
+        PlaybackDiagnostics.serviceReady = false
+        super.onDestroy()
+    }
+
+    @Synchronized
+    private fun ensureSession() {
+        if (session != null && player != null) {
+            PlaybackDiagnostics.serviceReady = true
+            return
+        }
+        val exo = player ?: buildPlayer().also { player = it }
+        attachNotification()
+        val openApp = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        session = MediaSession.Builder(this, exo)
+            .setId("com.mattorres.music")
+            .setSessionActivity(openApp)
+            .build()
+        PlaybackDiagnostics.serviceReady = true
+        PlaybackDiagnostics.playerStartError = null
+    }
+
+    private fun buildPlayer(): ExoPlayer {
         val exo = ExoPlayer.Builder(this)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -49,47 +122,19 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         })
-        player = exo
-
-        val openApp = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val notification = DefaultMediaNotificationProvider.Builder(this)
-            .setChannelId("music_playback")
-            .setChannelName(R.string.playback_channel)
-            .build()
-        notification.setSmallIcon(R.drawable.ic_stat_music)
-        setMediaNotificationProvider(notification)
-
-        session = MediaSession.Builder(this, exo)
-            .setId("com.mattorres.music")
-            .setSessionActivity(openApp)
-            .build()
+        return exo
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        val exo = player
-        val ongoing = exo != null &&
-            exo.playWhenReady &&
-            exo.mediaItemCount > 0 &&
-            exo.playbackState != Player.STATE_ENDED
-        if (!ongoing) stopSelf()
-    }
-
-    override fun onDestroy() {
-        session?.run {
-            player.release()
-            release()
+    private fun attachNotification() {
+        try {
+            val notification = DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId("music_playback")
+                .setChannelName(R.string.playback_channel)
+                .build()
+            notification.setSmallIcon(R.drawable.ic_stat_music)
+            setMediaNotificationProvider(notification)
+        } catch (error: Throwable) {
+            PlaybackDiagnostics.playerStartError = PlayerRecovery.describe(error)
         }
-        session = null
-        player = null
-        super.onDestroy()
     }
 }
