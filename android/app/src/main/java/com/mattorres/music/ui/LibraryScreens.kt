@@ -173,7 +173,7 @@ fun LibraryScreen(
 private fun SongIndex(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit, onAllow: () -> Unit, onPick: () -> Unit) {
     val songs = vm.sortedSongs()
     if (songs.isEmpty()) {
-        EmptyLibrary(vm.library.audioPermission, onAllow, onPick, vm::refresh)
+        EmptyLibrary(vm.library.audioPermission, onAllow, onPick, vm::refresh, vm.library.scanning)
         return
     }
     Column(Modifier.fillMaxSize()) {
@@ -419,6 +419,10 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = Color(0xFFFFB4B4))
             }
+            vm.library.scanError?.let {
+                Spacer(Modifier.height(8.dp))
+                Text("Last library error: $it", color = Color(0xFFFFB4B4))
+            }
             Spacer(Modifier.height(18.dp))
             Section("Library")
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -439,7 +443,16 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
                 )
             }
             Spacer(Modifier.height(12.dp))
-            Pill(if (vm.library.scanning) "Scanning…" else "Rescan", false, vm::refresh, enabled = !vm.library.scanning)
+            Pill(
+                when {
+                    vm.library.scanning -> "Scanning…"
+                    vm.library.enriching -> "Reading tags…"
+                    else -> "Rescan"
+                },
+                false,
+                vm::refresh,
+                enabled = !vm.library.scanning,
+            )
             Spacer(Modifier.height(8.dp))
             Pill("Pick a folder", true, onPick)
             vm.library.folders.forEach { uri ->
@@ -449,6 +462,20 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
                 }
             }
             Spacer(Modifier.height(18.dp))
+            Section("Player")
+            Text(
+                if (vm.library.playerReady) "Playback service is connected."
+                else "Playback service is reconnecting.",
+                color = Ink,
+                lineHeight = 20.sp,
+            )
+            vm.library.playerError?.let {
+                Spacer(Modifier.height(8.dp))
+                Text("Last player error: $it", color = Color(0xFFFFB4B4), lineHeight = 20.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Pill("Retry player", false, vm::ensurePlayer)
+            Spacer(Modifier.height(18.dp))
             Section("On the road")
             Text(
                 "Playback keeps going with the screen locked, and the notification answers Bluetooth buttons in the car. On a Samsung phone, also set Battery to Unrestricted so a long delivery route does not freeze the player.",
@@ -457,7 +484,7 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
             )
             Spacer(Modifier.height(8.dp))
             Pill("Allow background playback", false, onBattery)
-            Text("Music v8", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
+            Text("Music v9", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
         }
     }
 }

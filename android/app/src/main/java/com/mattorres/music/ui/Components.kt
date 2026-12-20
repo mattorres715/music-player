@@ -352,7 +352,13 @@ fun Pill(text: String, solid: Boolean, onClick: () -> Unit, icon: ImageVector? =
 }
 
 @Composable
-fun EmptyLibrary(hasPermission: Boolean, onAllow: () -> Unit, onPick: () -> Unit, onRescan: () -> Unit) {
+fun EmptyLibrary(
+    hasPermission: Boolean,
+    onAllow: () -> Unit,
+    onPick: () -> Unit,
+    onRescan: () -> Unit,
+    scanning: Boolean = false,
+) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -362,7 +368,11 @@ fun EmptyLibrary(hasPermission: Boolean, onAllow: () -> Unit, onPick: () -> Unit
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            if (hasPermission) "Nothing in the Music folder yet" else "Play the music on this phone",
+            when {
+                !hasPermission -> "Play the music on this phone"
+                scanning -> "Looking for songs"
+                else -> "Nothing in the Music folder yet"
+            },
             color = Ink,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
@@ -370,7 +380,11 @@ fun EmptyLibrary(hasPermission: Boolean, onAllow: () -> Unit, onPick: () -> Unit
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Songs stay in the Music folder, or in a folder you pick. Music reads them in place and never copies them into app storage, so Android will not wipe them.",
+            if (!hasPermission) {
+                "Allow music access so Music can read the Music folder, including subfolders such as Music Number two. Songs stay where they are and are never copied into app storage."
+            } else {
+                "Songs stay in the Music folder, or in a folder you pick. Music reads them in place and never copies them into app storage, so Android will not wipe them."
+            },
             color = Dim,
             textAlign = TextAlign.Center,
             lineHeight = 20.sp,

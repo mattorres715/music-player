@@ -121,7 +121,7 @@ fun HomeScreen(
                 }
             }
             if (library.songs.isEmpty()) {
-                EmptyLibrary(library.audioPermission, onAllow, onPick, vm::refresh)
+                EmptyLibrary(library.audioPermission, onAllow, onPick, vm::refresh, library.scanning)
                 return@Column
             }
             Row(

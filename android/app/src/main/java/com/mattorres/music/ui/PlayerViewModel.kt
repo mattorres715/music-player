@@ -19,18 +19,24 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.mattorres.music.data.AppPrefs
+import com.mattorres.music.data.LibraryCache
 import com.mattorres.music.data.LibraryIndex
 import com.mattorres.music.data.LibraryRepository
 import com.mattorres.music.data.Permissions
 import com.mattorres.music.data.Playlist
+import com.mattorres.music.data.ScanSupport
 import com.mattorres.music.data.Song
 import com.mattorres.music.playback.ArtworkLoader
+import com.mattorres.music.playback.PlaybackDiagnostics
 import com.mattorres.music.playback.PlaybackService
+import com.mattorres.music.playback.PlayerRecovery
 import com.mattorres.music.playback.toMediaItem
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,6 +55,7 @@ sealed interface Screen {
 
 data class LibraryUi(
     val scanning: Boolean = true,
+    val enriching: Boolean = false,
     val audioPermission: Boolean = false,
     val songs: List<Song> = emptyList(),
     val index: LibraryIndex = LibraryIndex.empty(),
@@ -56,6 +63,9 @@ data class LibraryUi(
     val cleanTitles: Boolean = true,
     val folders: List<String> = emptyList(),
     val warning: String? = null,
+    val playerReady: Boolean = false,
+    val playerError: String? = null,
+    val scanError: String? = null,
 )
 
 data class QueueRow(val index: Int, val songId: String, val title: String, val artist: String)
@@ -76,13 +86,18 @@ data class Now(
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = AppPrefs(app)
     private val repository = LibraryRepository(app)
+    private val cache = LibraryCache(app)
     private var controller: MediaController? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
     private var scanGen = 0
     private var restored = false
     private var observing = false
     private var pending: Pending? = null
     private var picksCache: List<Song> = emptyList()
     private var picksStamp = Int.MIN_VALUE
+    private var connectAttempt = 0
+    private var connecting = false
+    private var reconnectJob: Job? = null
     private val backStack = ArrayDeque<Screen>()
 
     var library by mutableStateOf(
@@ -91,6 +106,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             playlists = prefs.playlists(),
             folders = prefs.folders(),
             audioPermission = Permissions.hasAudio(app),
+            playerError = prefs.lastPlayerError,
+            scanError = prefs.lastScanError,
         ),
     )
         private set
@@ -134,7 +151,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val controllerEvents = object : MediaController.Listener {
+        override fun onDisconnected(controller: MediaController) {
+            if (this@PlayerViewModel.controller === controller || this@PlayerViewModel.controller == null) {
+                releaseController(keepPending = true)
+                library = library.copy(playerReady = false)
+                scheduleReconnect(immediate = true)
+            }
+        }
+    }
+
     init {
+        restoreCache()
         refresh()
         watchStore()
         connect()
@@ -145,10 +173,26 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     positionMs = player.currentPosition.coerceAtLeast(0L)
                     val duration = player.duration
                     durationMs = if (duration > 0) duration else 0L
+                } else if (!connecting) {
+                    scheduleReconnect()
                 }
                 delay(if (player?.isPlaying == true) 250 else 800)
             }
         }
+    }
+
+    fun ensurePlayer() {
+        if (controller != null || connecting) return
+        scheduleReconnect(immediate = true)
+    }
+
+    fun onForeground() {
+        val granted = Permissions.hasAudio(getApplication())
+        val gained = granted && !library.audioPermission
+        library = library.copy(audioPermission = granted)
+        watchStore()
+        if (gained) refresh()
+        ensurePlayer()
     }
 
     fun consumeSnack() {
@@ -221,23 +265,114 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() {
         val gen = ++scanGen
         viewModelScope.launch {
-            library = library.copy(scanning = true)
+            library = library.copy(scanning = true, scanError = library.scanError)
             ArtworkLoader.clearMissing()
             val trees = prefs.folders()
-            val result = withContext(Dispatchers.IO) { repository.scan(trees) }
+            val previous = library.songs.ifEmpty { withContext(Dispatchers.IO) { cache.load() } }
+            if (previous.isNotEmpty() && library.songs.isEmpty()) {
+                publishSongs(previous, scanning = true, enriching = false, folders = trees, warning = library.warning, scanError = library.scanError)
+            }
+            val result = try {
+                withContext(Dispatchers.IO) { repository.listLibrary(trees) }
+            } catch (error: Exception) {
+                val reason = error.message ?: error.javaClass.simpleName
+                prefs.lastScanError = reason
+                if (gen != scanGen) return@launch
+                if (previous.isNotEmpty()) {
+                    publishSongs(
+                        songs = previous,
+                        scanning = false,
+                        enriching = false,
+                        folders = trees,
+                        warning = "The library scan failed. Showing the last saved songs.",
+                        scanError = reason,
+                    )
+                } else {
+                    library = library.copy(
+                        scanning = false,
+                        audioPermission = Permissions.hasAudio(getApplication()),
+                        folders = trees,
+                        warning = "The library scan failed. Showing the last saved songs.",
+                        scanError = reason,
+                    )
+                }
+                return@launch
+            }
             if (gen != scanGen) return@launch
-            val clean = library.cleanTitles
-            library = library.copy(
+            val songs = ScanSupport.publishListing(previous, result.songs, result.listingOk)
+            publishSongs(
+                songs = songs,
                 scanning = false,
-                audioPermission = Permissions.hasAudio(getApplication()),
-                songs = result.songs,
-                index = LibraryIndex.build(result.songs, clean),
+                enriching = songs.isNotEmpty(),
                 folders = trees,
                 warning = result.warnings.firstOrNull(),
+                scanError = if (result.listingOk) null else result.warnings.firstOrNull(),
             )
-            picksStamp = Int.MIN_VALUE
+            prefs.lastScanError = library.scanError
+            if (result.listingOk) {
+                withContext(Dispatchers.IO) { cache.save(songs) }
+            }
+            tryRestore()
+            if (songs.isEmpty()) {
+                library = library.copy(enriching = false)
+                return@launch
+            }
+            val enriched = try {
+                withContext(Dispatchers.IO) { repository.enrich(songs) }
+            } catch (error: Exception) {
+                prefs.lastScanError = error.message ?: error.javaClass.simpleName
+                songs
+            }
+            if (gen != scanGen) return@launch
+            publishSongs(
+                songs = enriched,
+                scanning = false,
+                enriching = false,
+                folders = trees,
+                warning = result.warnings.firstOrNull(),
+                scanError = library.scanError,
+            )
+            withContext(Dispatchers.IO) { cache.save(enriched) }
             tryRestore()
         }
+    }
+
+    private fun restoreCache() {
+        viewModelScope.launch {
+            val cached = withContext(Dispatchers.IO) { cache.load() }
+            if (cached.isEmpty() || library.songs.isNotEmpty()) return@launch
+            publishSongs(
+                songs = cached,
+                scanning = true,
+                enriching = false,
+                folders = library.folders,
+                warning = library.warning,
+                scanError = library.scanError,
+            )
+            tryRestore()
+        }
+    }
+
+    private fun publishSongs(
+        songs: List<Song>,
+        scanning: Boolean,
+        enriching: Boolean,
+        folders: List<String>,
+        warning: String?,
+        scanError: String?,
+    ) {
+        val clean = library.cleanTitles
+        library = library.copy(
+            scanning = scanning,
+            enriching = enriching,
+            audioPermission = Permissions.hasAudio(getApplication()),
+            songs = songs,
+            index = LibraryIndex.build(songs, clean),
+            folders = folders,
+            warning = warning,
+            scanError = scanError,
+        )
+        picksStamp = Int.MIN_VALUE
     }
 
     private var rescanJob: kotlinx.coroutines.Job? = null
@@ -340,6 +475,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (player == null) {
             pending = Pending(songs, start, shuffle)
             snack = "Starting player…"
+            ensurePlayer()
             return
         }
         startPlayback(player, songs, start, shuffle)
@@ -428,15 +564,30 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun connect() {
+        if (controller != null || connecting) return
+        connecting = true
         val app = getApplication<Application>()
+        try {
+            app.startService(Intent(app, PlaybackService::class.java))
+        } catch (error: Exception) {
+            rememberPlayerError(error)
+        }
         val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
-        val future = MediaController.Builder(app, token).buildAsync()
+        val future = MediaController.Builder(app, token)
+            .setListener(controllerEvents)
+            .buildAsync()
+        controllerFuture = future
         future.addListener(
             {
+                connecting = false
                 try {
                     val player = future.get()
                     controller = player
                     player.addListener(listener)
+                    connectAttempt = 0
+                    prefs.lastPlayerError = null
+                    PlaybackDiagnostics.playerStartError = null
+                    library = library.copy(playerReady = true, playerError = null)
                     publish()
                     pending?.let { queued ->
                         pending = null
@@ -444,12 +595,49 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                         npOpen = true
                     }
                     tryRestore()
-                } catch (_: Exception) {
-                    snack = "Player didn't start. Reopen Music and try again."
+                } catch (error: Exception) {
+                    rememberPlayerError(error)
+                    releaseController(keepPending = true)
+                    snack = "Player didn't start. Retrying…"
+                    scheduleReconnect()
                 }
             },
             ContextCompat.getMainExecutor(app),
         )
+    }
+
+    private fun scheduleReconnect(immediate: Boolean = false) {
+        if (controller != null || connecting) return
+        if (reconnectJob?.isActive == true && !immediate) return
+        reconnectJob?.cancel()
+        reconnectJob = viewModelScope.launch {
+            val wait = if (immediate) 0L else PlayerRecovery.delayMs(connectAttempt)
+            if (wait > 0) delay(wait)
+            if (controller != null || connecting) return@launch
+            connectAttempt += 1
+            connect()
+        }
+    }
+
+    private fun rememberPlayerError(error: Throwable) {
+        val detail = PlaybackDiagnostics.playerStartError ?: PlayerRecovery.describe(error)
+        prefs.lastPlayerError = detail
+        library = library.copy(playerReady = false, playerError = detail)
+    }
+
+    private fun releaseController(keepPending: Boolean) {
+        try {
+            controller?.removeListener(listener)
+        } catch (_: Exception) {
+        }
+        try {
+            controller?.release()
+        } catch (_: Exception) {
+        }
+        controller = null
+        controllerFuture = null
+        connecting = false
+        if (!keepPending) pending = null
     }
 
     private fun tryRestore() {
@@ -527,9 +715,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (observing) {
             getApplication<Application>().contentResolver.unregisterContentObserver(observer)
         }
-        controller?.removeListener(listener)
-        controller?.release()
-        controller = null
+        reconnectJob?.cancel()
+        releaseController(keepPending = false)
         super.onCleared()
     }
 

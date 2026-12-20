@@ -7,9 +7,16 @@ import android.net.Uri
 /**
  * Reads ID3 / Vorbis / MP4 tags and duration from a content URI.
  * Used for SAF folders, and as a fallback when MediaStore only stored the filename.
+ * Each file is isolated: a hang, crash, or corrupt tag returns null instead of
+ * aborting the rest of the library.
  */
 object TagReader {
-    fun read(context: Context, uri: Uri): AudioTags? {
+    const val TIMEOUT_MS = 2_500L
+
+    fun read(context: Context, uri: Uri): AudioTags? =
+        TimedCall.get(TIMEOUT_MS) { readBlocking(context, uri) }
+
+    private fun readBlocking(context: Context, uri: Uri): AudioTags? {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
@@ -26,12 +33,12 @@ object TagReader {
                 track = number(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)),
                 disc = number(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)),
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         } finally {
             try {
                 retriever.release()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
