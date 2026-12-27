@@ -464,14 +464,18 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
             Spacer(Modifier.height(18.dp))
             Section("Player")
             Text(
-                if (vm.library.playerReady) "Playback service is connected."
-                else "Playback service is reconnecting.",
+                if (vm.library.playerReady) "Player is ready."
+                else "Player is not ready.",
                 color = Ink,
                 lineHeight = 20.sp,
             )
             vm.library.playerError?.let {
                 Spacer(Modifier.height(8.dp))
-                Text("Last player error: $it", color = Color(0xFFFFB4B4), lineHeight = 20.sp)
+                Text("Last playback error: $it", color = Color(0xFFFFB4B4), lineHeight = 20.sp)
+            }
+            vm.library.sessionError?.let {
+                Spacer(Modifier.height(8.dp))
+                Text("Lock-screen controls: $it", color = Color(0xFFFFB4B4), lineHeight = 20.sp)
             }
             Spacer(Modifier.height(8.dp))
             Pill("Retry player", false, vm::ensurePlayer)
@@ -484,7 +488,7 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
             )
             Spacer(Modifier.height(8.dp))
             Pill("Allow background playback", false, onBattery)
-            Text("Music v9", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
+            Text("Music v10", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
         }
     }
 }

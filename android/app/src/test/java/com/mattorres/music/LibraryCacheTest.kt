@@ -1,5 +1,6 @@
 package com.mattorres.music
 
+import com.mattorres.music.data.LibraryCacheFiles
 import com.mattorres.music.data.LibraryCatalog
 import com.mattorres.music.data.Song
 import org.junit.Assert.assertEquals
@@ -38,6 +39,12 @@ class LibraryCacheTest {
         assertTrue(LibraryCatalog.decode(null).isEmpty())
         assertTrue(LibraryCatalog.decode("{not json").isEmpty())
         assertTrue(LibraryCatalog.decode("{\"v\":1,\"songs\":[]}").isEmpty())
+    }
+
+    @Test
+    fun v10StillReadsTheV9LibraryCache() {
+        assertEquals("library-v10.json", LibraryCacheFiles.CURRENT)
+        assertEquals(listOf("library-v10.json", "library-v9.json"), LibraryCacheFiles.LOAD_ORDER)
     }
 
     private fun song(id: String, title: String, folderKey: String, folderName: String) = Song(

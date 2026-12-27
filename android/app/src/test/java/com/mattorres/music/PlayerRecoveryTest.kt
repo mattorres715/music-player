@@ -1,21 +1,13 @@
 package com.mattorres.music
 
 import com.mattorres.music.playback.PlayerRecovery
+import java.io.IOException
 import java.util.concurrent.ExecutionException
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class PlayerRecoveryTest {
-    @Test
-    fun reconnectBackoffStartsImmediatelyThenCaps() {
-        assertEquals(0L, PlayerRecovery.delayMs(0))
-        assertEquals(350L, PlayerRecovery.delayMs(1))
-        assertTrue(PlayerRecovery.delayMs(3) > PlayerRecovery.delayMs(2))
-        assertEquals(8_000L, PlayerRecovery.delayMs(PlayerRecovery.MAX_BURST_ATTEMPTS))
-        assertEquals(8_000L, PlayerRecovery.delayMs(40))
-    }
-
     @Test
     fun connectionFailureSurfacesTheRealCause() {
         val nested = ExecutionException(
@@ -26,7 +18,35 @@ class PlayerRecoveryTest {
             "SecurityException: Session rejected the connection request.",
             PlayerRecovery.describe(nested),
         )
-        assertEquals("Player didn't start.", PlayerRecovery.describe(null))
+        assertEquals("Unknown player error.", PlayerRecovery.describe(null))
         assertEquals("IllegalStateException", PlayerRecovery.describe(IllegalStateException()))
+    }
+
+    @Test
+    fun filePlaybackErrorNamesTheSongAndTheRealReason() {
+        val detail = PlayerRecovery.describePlayback(
+            errorCodeName = "ERROR_CODE_IO_FILE_NOT_FOUND",
+            message = "Source error",
+            cause = IOException("No such file"),
+            title = "Testify",
+        )
+        assertEquals(
+            "Couldn't play Testify. ERROR_CODE_IO_FILE_NOT_FOUND: Source error",
+            detail,
+        )
+        assertFalse(detail.contains("Player didn't start"))
+    }
+
+    @Test
+    fun playbackErrorFallsBackToTheCauseWhenTheMessageIsBlank() {
+        assertEquals(
+            "IOException: Permission denied",
+            PlayerRecovery.describePlayback(
+                errorCodeName = null,
+                message = "  ",
+                cause = IOException("Permission denied"),
+                title = null,
+            ),
+        )
     }
 }

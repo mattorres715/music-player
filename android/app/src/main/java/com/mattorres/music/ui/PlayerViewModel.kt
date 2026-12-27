@@ -1,7 +1,6 @@
 package com.mattorres.music.ui
 
 import android.app.Application
-import android.content.ComponentName
 import android.content.Intent
 import android.database.ContentObserver
 import android.net.Uri
@@ -13,13 +12,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
-import com.google.common.util.concurrent.ListenableFuture
+import androidx.media3.exoplayer.ExoPlayer
 import com.mattorres.music.data.AppPrefs
 import com.mattorres.music.data.LibraryCache
 import com.mattorres.music.data.LibraryIndex
@@ -30,13 +26,12 @@ import com.mattorres.music.data.ScanSupport
 import com.mattorres.music.data.Song
 import com.mattorres.music.playback.ArtworkLoader
 import com.mattorres.music.playback.PlaybackDiagnostics
-import com.mattorres.music.playback.PlaybackService
+import com.mattorres.music.playback.PlaybackEngine
 import com.mattorres.music.playback.PlayerRecovery
 import com.mattorres.music.playback.toMediaItem
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -65,6 +60,7 @@ data class LibraryUi(
     val warning: String? = null,
     val playerReady: Boolean = false,
     val playerError: String? = null,
+    val sessionError: String? = null,
     val scanError: String? = null,
 )
 
@@ -87,17 +83,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = AppPrefs(app)
     private val repository = LibraryRepository(app)
     private val cache = LibraryCache(app)
-    private var controller: MediaController? = null
-    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var player: ExoPlayer? = null
     private var scanGen = 0
     private var restored = false
     private var observing = false
-    private var pending: Pending? = null
     private var picksCache: List<Song> = emptyList()
     private var picksStamp = Int.MIN_VALUE
-    private var connectAttempt = 0
-    private var connecting = false
-    private var reconnectJob: Job? = null
     private val backStack = ArrayDeque<Screen>()
 
     var library by mutableStateOf(
@@ -151,39 +142,52 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val controllerEvents = object : MediaController.Listener {
-        override fun onDisconnected(controller: MediaController) {
-            if (this@PlayerViewModel.controller === controller || this@PlayerViewModel.controller == null) {
-                releaseController(keepPending = true)
-                library = library.copy(playerReady = false)
-                scheduleReconnect(immediate = true)
-            }
-        }
-    }
-
     init {
         restoreCache()
         refresh()
         watchStore()
-        connect()
+        ensurePlayer()
         viewModelScope.launch {
             while (isActive) {
-                val player = controller
-                if (player != null) {
-                    positionMs = player.currentPosition.coerceAtLeast(0L)
-                    val duration = player.duration
+                val current = player
+                if (current != null) {
+                    positionMs = current.currentPosition.coerceAtLeast(0L)
+                    val duration = current.duration
                     durationMs = if (duration > 0) duration else 0L
-                } else if (!connecting) {
-                    scheduleReconnect()
                 }
-                delay(if (player?.isPlaying == true) 250 else 800)
+                delay(if (current?.isPlaying == true) 250 else 800)
             }
         }
     }
 
     fun ensurePlayer() {
-        if (controller != null || connecting) return
-        scheduleReconnect(immediate = true)
+        val app = getApplication<Application>()
+        try {
+            val ready = PlaybackEngine.ensurePlayer(app)
+            if (player !== ready) {
+                try {
+                    player?.removeListener(listener)
+                } catch (_: Exception) {
+                }
+                player = ready
+                ready.addListener(listener)
+            }
+            PlaybackEngine.onPlaybackError = { detail -> rememberPlaybackError(detail) }
+            prefs.lastPlayerError = PlaybackDiagnostics.lastPlaybackError
+            library = library.copy(
+                playerReady = true,
+                playerError = PlaybackDiagnostics.lastPlaybackError ?: prefs.lastPlayerError,
+                sessionError = PlaybackDiagnostics.sessionError,
+            )
+            publish()
+            tryRestore()
+        } catch (error: Exception) {
+            val detail = PlayerRecovery.describe(error)
+            prefs.lastPlayerError = detail
+            PlaybackDiagnostics.playerStartError = detail
+            library = library.copy(playerReady = false, playerError = detail)
+            snack = detail
+        }
     }
 
     fun onForeground() {
@@ -471,14 +475,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             songs.indexOfFirst { it.id == startId }.let { if (it < 0) 0 else it }
         }
-        val player = controller
-        if (player == null) {
-            pending = Pending(songs, start, shuffle)
-            snack = "Starting player…"
-            ensurePlayer()
-            return
-        }
-        startPlayback(player, songs, start, shuffle)
+        val current = readyPlayer() ?: return
+        startPlayback(current, songs, start, shuffle)
         npOpen = true
     }
 
@@ -487,64 +485,69 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playNext(song: Song) {
-        val player = controller
-        if (player == null || player.mediaItemCount == 0) {
+        val current = readyPlayer()
+        if (current == null || current.mediaItemCount == 0) {
             play(listOf(song), song.id, false)
             return
         }
-        val at = (player.currentMediaItemIndex + 1).coerceAtMost(player.mediaItemCount)
-        player.addMediaItem(at, song.toMediaItem(library.cleanTitles))
+        val at = (current.currentMediaItemIndex + 1).coerceAtMost(current.mediaItemCount)
+        current.addMediaItem(at, song.toMediaItem(library.cleanTitles))
         snack = "Playing next"
     }
 
     fun enqueue(song: Song) {
-        val player = controller
-        if (player == null || player.mediaItemCount == 0) {
+        val current = readyPlayer()
+        if (current == null || current.mediaItemCount == 0) {
             play(listOf(song), song.id, false)
             return
         }
-        player.addMediaItem(song.toMediaItem(library.cleanTitles))
+        current.addMediaItem(song.toMediaItem(library.cleanTitles))
         snack = "Added to queue"
     }
 
     fun jump(index: Int) {
-        val player = controller ?: return
-        if (index !in 0 until player.mediaItemCount) return
-        player.seekTo(index, 0)
-        player.play()
+        val current = player ?: return
+        if (index !in 0 until current.mediaItemCount) return
+        current.seekTo(index, 0)
+        current.play()
+        keepBackgroundSession()
     }
 
     fun removeQueued(index: Int) {
-        val player = controller ?: return
-        if (index in 0 until player.mediaItemCount && index != player.currentMediaItemIndex) {
-            player.removeMediaItem(index)
+        val current = player ?: return
+        if (index in 0 until current.mediaItemCount && index != current.currentMediaItemIndex) {
+            current.removeMediaItem(index)
         }
     }
 
     fun toggle() {
-        val player = controller ?: return
-        if (player.isPlaying) player.pause() else player.play()
+        val current = readyPlayer() ?: return
+        if (current.isPlaying) current.pause() else {
+            current.play()
+            keepBackgroundSession()
+        }
     }
 
     fun next() {
-        controller?.seekToNext()
+        player?.seekToNext()
+        keepBackgroundSession()
     }
 
     fun prev() {
-        controller?.seekToPrevious()
+        player?.seekToPrevious()
     }
 
     fun seek(position: Long) {
-        controller?.seekTo(position.coerceAtLeast(0L))
+        player?.seekTo(position.coerceAtLeast(0L))
     }
 
     fun toggleShuffle() {
-        controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+        player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
     }
 
     fun cycleRepeat() {
-        val player = controller ?: return
-        player.repeatMode = when (player.repeatMode) {
+        val current = player ?: return
+        current.repeatMode = when (current.repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
@@ -556,94 +559,39 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         library = library.copy(playlists = lists)
     }
 
-    private fun startPlayback(player: MediaController, songs: List<Song>, start: Int, shuffle: Boolean) {
-        player.shuffleModeEnabled = shuffle
-        player.setMediaItems(songs.map { it.toMediaItem(library.cleanTitles) }, start.coerceIn(0, songs.lastIndex), 0L)
-        player.prepare()
-        player.play()
+    private fun readyPlayer(): ExoPlayer? {
+        player?.let { return it }
+        ensurePlayer()
+        return player
     }
 
-    private fun connect() {
-        if (controller != null || connecting) return
-        connecting = true
-        val app = getApplication<Application>()
+    private fun startPlayback(current: ExoPlayer, songs: List<Song>, start: Int, shuffle: Boolean) {
+        current.shuffleModeEnabled = shuffle
+        current.setMediaItems(songs.map { it.toMediaItem(library.cleanTitles) }, start.coerceIn(0, songs.lastIndex), 0L)
+        current.prepare()
+        current.play()
+        keepBackgroundSession()
+    }
+
+    private fun keepBackgroundSession() {
         try {
-            app.startService(Intent(app, PlaybackService::class.java))
+            PlaybackEngine.tryStartSessionService(getApplication())
         } catch (error: Exception) {
-            rememberPlayerError(error)
+            PlaybackEngine.rememberSessionError(error)
         }
-        val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
-        val future = MediaController.Builder(app, token)
-            .setListener(controllerEvents)
-            .buildAsync()
-        controllerFuture = future
-        future.addListener(
-            {
-                connecting = false
-                try {
-                    val player = future.get()
-                    controller = player
-                    player.addListener(listener)
-                    connectAttempt = 0
-                    prefs.lastPlayerError = null
-                    PlaybackDiagnostics.playerStartError = null
-                    library = library.copy(playerReady = true, playerError = null)
-                    publish()
-                    pending?.let { queued ->
-                        pending = null
-                        startPlayback(player, queued.songs, queued.start, queued.shuffle)
-                        npOpen = true
-                    }
-                    tryRestore()
-                } catch (error: Exception) {
-                    rememberPlayerError(error)
-                    releaseController(keepPending = true)
-                    snack = "Player didn't start. Retrying…"
-                    scheduleReconnect()
-                }
-            },
-            ContextCompat.getMainExecutor(app),
-        )
+        library = library.copy(sessionError = PlaybackDiagnostics.sessionError)
     }
 
-    private fun scheduleReconnect(immediate: Boolean = false) {
-        if (controller != null || connecting) return
-        if (reconnectJob?.isActive == true && !immediate) return
-        reconnectJob?.cancel()
-        reconnectJob = viewModelScope.launch {
-            val wait = if (immediate) 0L else PlayerRecovery.delayMs(connectAttempt)
-            if (wait > 0) delay(wait)
-            if (controller != null || connecting) return@launch
-            connectAttempt += 1
-            connect()
-        }
-    }
-
-    private fun rememberPlayerError(error: Throwable) {
-        val detail = PlaybackDiagnostics.playerStartError ?: PlayerRecovery.describe(error)
+    private fun rememberPlaybackError(detail: String) {
         prefs.lastPlayerError = detail
-        library = library.copy(playerReady = false, playerError = detail)
-    }
-
-    private fun releaseController(keepPending: Boolean) {
-        try {
-            controller?.removeListener(listener)
-        } catch (_: Exception) {
-        }
-        try {
-            controller?.release()
-        } catch (_: Exception) {
-        }
-        controller = null
-        controllerFuture = null
-        connecting = false
-        if (!keepPending) pending = null
+        library = library.copy(playerError = detail, sessionError = PlaybackDiagnostics.sessionError)
+        snack = detail
     }
 
     private fun tryRestore() {
         if (restored) return
-        val player = controller ?: return
-        if (player.mediaItemCount > 0) {
+        val current = player ?: return
+        if (current.mediaItemCount > 0) {
             restored = true
             return
         }
@@ -659,19 +607,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
         restored = true
         val index = prefs.queueIndex().coerceIn(0, songs.lastIndex)
-        player.setMediaItems(songs.map { it.toMediaItem(library.cleanTitles) }, index, prefs.queuePos().coerceAtLeast(0L))
-        player.prepare()
+        current.setMediaItems(songs.map { it.toMediaItem(library.cleanTitles) }, index, prefs.queuePos().coerceAtLeast(0L))
+        current.prepare()
     }
 
     private fun publish() {
-        val player = controller ?: return
-        val item = player.currentMediaItem
+        val current = player ?: return
+        val item = current.currentMediaItem
         val meta = item?.mediaMetadata
-        val start = player.currentMediaItemIndex + 1
-        val end = minOf(player.mediaItemCount, start + 100)
+        val start = current.currentMediaItemIndex + 1
+        val end = minOf(current.mediaItemCount, start + 100)
         val queue = ArrayList<QueueRow>(end - start)
         for (i in start until end) {
-            val media = player.getMediaItemAt(i)
+            val media = current.getMediaItemAt(i)
             queue += QueueRow(
                 index = i,
                 songId = media.mediaId,
@@ -680,25 +628,25 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         now = Now(
-            hasMedia = player.mediaItemCount > 0,
+            hasMedia = current.mediaItemCount > 0,
             songId = item?.mediaId,
             title = meta?.title?.toString().orEmpty(),
             artist = meta?.artist?.toString().orEmpty(),
             album = meta?.albumTitle?.toString().orEmpty(),
-            playing = player.isPlaying,
-            shuffle = player.shuffleModeEnabled,
-            repeat = player.repeatMode,
+            playing = current.isPlaying,
+            shuffle = current.shuffleModeEnabled,
+            repeat = current.repeatMode,
             queue = queue,
-            queueLeft = (player.mediaItemCount - player.currentMediaItemIndex - 1).coerceAtLeast(0),
+            queueLeft = (current.mediaItemCount - current.currentMediaItemIndex - 1).coerceAtLeast(0),
         )
     }
 
     private fun persistQueue() {
-        val player = controller ?: return
-        if (player.mediaItemCount == 0) return
-        val ids = ArrayList<String>(player.mediaItemCount)
-        for (i in 0 until player.mediaItemCount) ids += player.getMediaItemAt(i).mediaId
-        prefs.saveQueue(ids, player.currentMediaItemIndex, player.currentPosition)
+        val current = player ?: return
+        if (current.mediaItemCount == 0) return
+        val ids = ArrayList<String>(current.mediaItemCount)
+        for (i in 0 until current.mediaItemCount) ids += current.getMediaItemAt(i).mediaId
+        prefs.saveQueue(ids, current.currentMediaItemIndex, current.currentPosition)
     }
 
     private fun watchStore() {
@@ -715,10 +663,14 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (observing) {
             getApplication<Application>().contentResolver.unregisterContentObserver(observer)
         }
-        reconnectJob?.cancel()
-        releaseController(keepPending = false)
+        try {
+            player?.removeListener(listener)
+        } catch (_: Exception) {
+        }
+        if (PlaybackEngine.onPlaybackError != null) {
+            PlaybackEngine.onPlaybackError = null
+        }
+        player = null
         super.onCleared()
     }
-
-    private data class Pending(val songs: List<Song>, val start: Int, val shuffle: Boolean)
 }
