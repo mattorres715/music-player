@@ -1,33 +1,39 @@
 package com.mattorres.music.playback
 
 /**
- * Retry policy for MediaController connections. A single failed bind must not
- * leave the player dead until the user force-stops the app.
+ * Formats player and file errors for the snackbar and Settings diagnostics.
+ * Playback itself no longer waits on a MediaController bind.
  */
 object PlayerRecovery {
-    const val MAX_BURST_ATTEMPTS = 6
-
-    fun delayMs(attempt: Int): Long {
-        val step = attempt.coerceAtLeast(0)
-        return when {
-            step <= 0 -> 0L
-            step == 1 -> 350L
-            step == 2 -> 900L
-            step == 3 -> 1_800L
-            step == 4 -> 3_200L
-            step < MAX_BURST_ATTEMPTS -> 5_000L
-            else -> 8_000L
-        }
-    }
-
     fun describe(error: Throwable?): String {
-        if (error == null) return "Player didn't start."
+        if (error == null) return "Unknown player error."
         val root = rootCause(error)
         val type = root.javaClass.simpleName.ifBlank { "Error" }
         val message = root.message?.trim().orEmpty()
             .replace('\n', ' ')
             .take(180)
         return if (message.isEmpty()) type else "$type: $message"
+    }
+
+    fun describePlayback(
+        errorCodeName: String?,
+        message: String?,
+        cause: Throwable?,
+        title: String?,
+    ): String {
+        val code = errorCodeName?.trim().orEmpty()
+        val detail = message?.trim().orEmpty()
+            .replace('\n', ' ')
+            .ifBlank { cause?.let { describe(it) }.orEmpty() }
+            .take(180)
+        val reason = when {
+            code.isNotEmpty() && detail.isNotEmpty() && !detail.contains(code) -> "$code: $detail"
+            code.isNotEmpty() -> code
+            detail.isNotEmpty() -> detail
+            else -> "Unknown playback error."
+        }
+        val song = title?.trim().orEmpty()
+        return if (song.isEmpty()) reason else "Couldn't play $song. $reason"
     }
 
     fun rootCause(error: Throwable): Throwable {
