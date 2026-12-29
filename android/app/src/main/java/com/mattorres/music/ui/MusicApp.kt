@@ -8,6 +8,13 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,7 +59,9 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -157,38 +166,48 @@ fun MusicApp(vm: PlayerViewModel) {
         val side = window >= 840.dp && vm.now.hasMedia
         val contentWidth = window - (if (rail) 80.dp else 0.dp) - (if (side) 400.dp else 0.dp)
         val pane = paneFor(contentWidth)
-        val overlay = vm.npOpen && vm.now.hasMedia && !side
+        val overlayWanted = vm.npOpen && vm.now.hasMedia && !side
+        val sheet = rememberNowPlayingSheetState()
+        val sheetProgress = sheet.progress.value
+        val sheetShowing = sheet.visible || sheetProgress > 0.001f
 
-        BackHandler(enabled = vm.stackDepth > 0 && !overlay) { vm.back() }
-        BackHandler(enabled = overlay) { vm.npOpen = false }
+        BackHandler(enabled = vm.stackDepth > 0 && !sheetShowing) { vm.back() }
 
-        Row(Modifier.fillMaxSize()) {
-            if (rail) SideTabs(vm.tab, vm::selectTab)
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                if (vm.library.scanning) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = YtRed, trackColor = Color.Transparent)
+        Box(Modifier.fillMaxSize().nowPlayingBackdrop(if (side) 0f else sheetProgress)) {
+            Row(Modifier.fillMaxSize()) {
+                if (rail) SideTabs(vm.tab, vm::selectTab)
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    if (vm.library.scanning) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = YtRed, trackColor = Color.Transparent)
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        ScreenBody(vm, pane, allow, pick, battery, { adding = true }, { menuSong = it }, { deleting = it }, { creating = true; createFor = null })
+                    }
+                    if (!side && vm.now.hasMedia) MiniPlayer(vm) { vm.npOpen = true }
+                    if (!rail) BottomTabs(vm.tab, vm::selectTab)
                 }
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ScreenBody(vm, pane, allow, pick, battery, { adding = true }, { menuSong = it }, { deleting = it }, { creating = true; createFor = null })
-                }
-                if (!side && vm.now.hasMedia) MiniPlayer(vm) { vm.npOpen = true }
-                if (!rail) BottomTabs(vm.tab, vm::selectTab)
-            }
-            if (side) {
-                Box(Modifier.width(400.dp).fillMaxHeight().background(Bg)) {
-                    NowPlaying(vm, wide = false, side = true, viewport = viewport, onClose = { vm.npOpen = false }, onMenu = {
-                        vm.now.songId?.let { id -> vm.library.index.byId[id] }?.let { menuSong = it }
-                    })
+                if (side) {
+                    Box(Modifier.width(400.dp).fillMaxHeight().background(Bg)) {
+                        NowPlaying(vm, wide = false, side = true, viewport = viewport, onClose = { vm.npOpen = false }, onMenu = {
+                            vm.now.songId?.let { id -> vm.library.index.byId[id] }?.let { menuSong = it }
+                        })
+                    }
                 }
             }
         }
 
-        if (overlay) {
-            Box(Modifier.fillMaxSize().background(Bg)) {
-                NowPlaying(vm, wide = window >= 720.dp, side = false, viewport = viewport, onClose = { vm.npOpen = false }, onMenu = {
+        if (!side) {
+            NowPlayingScrim(sheetProgress)
+            NowPlayingOverlay(
+                vm = vm,
+                sheet = sheet,
+                wanted = overlayWanted,
+                wide = window >= 720.dp,
+                viewport = viewport,
+                onMenu = {
                     vm.now.songId?.let { id -> vm.library.index.byId[id] }?.let { menuSong = it }
-                })
-            }
+                },
+            )
         }
 
         SnackbarHost(
@@ -325,17 +344,42 @@ private fun ScreenBody(
     onDelete: (Playlist) -> Unit,
     onCreate: () -> Unit,
 ) {
-    when (val screen = vm.screen) {
-        Screen.Home -> HomeScreen(vm, pane, onAdd, onAllow, onPick, onMenu)
-        Screen.Explore -> ExploreScreen(vm, pane, onMenu)
-        Screen.Library -> LibraryScreen(vm, pane, onMenu, onAllow, onPick, onAdd, onCreate)
-        is Screen.Album -> AlbumScreen(vm, screen.key, pane, onMenu)
-        is Screen.Artist -> ArtistScreen(vm, screen.id, pane, onMenu)
-        is Screen.Folder -> FolderScreen(vm, screen.key, pane, onMenu)
-        is Screen.Playlist -> PlaylistScreen(vm, screen.id, pane, onMenu, onDelete)
-        Screen.Settings -> SettingsScreen(vm, onAllow, onPick, onBattery)
+    var lastDepth by remember { mutableIntStateOf(vm.stackDepth) }
+    val depth = vm.stackDepth
+    AnimatedContent(
+        targetState = vm.screen,
+        transitionSpec = {
+            val tabs = targetState.isTab() && initialState.isTab()
+            when {
+                tabs -> fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                depth >= lastDepth && !targetState.isTab() -> {
+                    (slideInHorizontally(tween(260)) { it / 7 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(220)) { -it / 12 } + fadeOut(tween(160)))
+                }
+                else -> {
+                    (slideInHorizontally(tween(260)) { -it / 8 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(220)) { it / 10 } + fadeOut(tween(160)))
+                }
+            }
+        },
+        label = "screen",
+    ) { screen ->
+        when (screen) {
+            Screen.Home -> HomeScreen(vm, pane, onAdd, onAllow, onPick, onMenu)
+            Screen.Explore -> ExploreScreen(vm, pane, onMenu)
+            Screen.Library -> LibraryScreen(vm, pane, onMenu, onAllow, onPick, onAdd, onCreate)
+            is Screen.Album -> AlbumScreen(vm, screen.key, pane, onMenu)
+            is Screen.Artist -> ArtistScreen(vm, screen.id, pane, onMenu)
+            is Screen.Folder -> FolderScreen(vm, screen.key, pane, onMenu)
+            is Screen.Playlist -> PlaylistScreen(vm, screen.id, pane, onMenu, onDelete)
+            Screen.Settings -> SettingsScreen(vm, onAllow, onPick, onBattery)
+        }
     }
+    SideEffect { lastDepth = depth }
 }
+
+private fun Screen.isTab(): Boolean =
+    this == Screen.Home || this == Screen.Explore || this == Screen.Library
 
 @Composable
 private fun SheetRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {

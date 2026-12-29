@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.mattorres.music.data.AppPrefs
@@ -21,6 +22,9 @@ import com.mattorres.music.data.LibraryCache
 import com.mattorres.music.data.LibraryIndex
 import com.mattorres.music.data.LibraryRepository
 import com.mattorres.music.data.Permissions
+import com.mattorres.music.data.PlayCountBook
+import com.mattorres.music.data.PlayCountStore
+import com.mattorres.music.data.PlayCountTracker
 import com.mattorres.music.data.Playlist
 import com.mattorres.music.data.ScanSupport
 import com.mattorres.music.data.Song
@@ -83,12 +87,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = AppPrefs(app)
     private val repository = LibraryRepository(app)
     private val cache = LibraryCache(app)
+    private val playStore = PlayCountStore(app)
+    private val playBook = playStore.load()
+    private val playTracker = PlayCountTracker()
     private var player: ExoPlayer? = null
     private var scanGen = 0
     private var restored = false
     private var observing = false
-    private var picksCache: List<Song> = emptyList()
-    private var picksStamp = Int.MIN_VALUE
     private val backStack = ArrayDeque<Screen>()
 
     var library by mutableStateOf(
@@ -121,6 +126,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     var npOpen by mutableStateOf(false)
     var snack by mutableStateOf<String?>(null)
         private set
+    var playRevision by mutableIntStateOf(0)
+        private set
 
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
@@ -131,6 +138,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             publish()
+            maybeCountPlay(player)
             if (events.containsAny(
                     Player.EVENT_TIMELINE_CHANGED,
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -138,6 +146,26 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 )
             ) {
                 persistQueue()
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            playTracker.onMediaItem(mediaItem?.mediaId)
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                playTracker.onRepeatOrLoop(mediaItem?.mediaId)
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            val current = player ?: return
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
+                current.repeatMode == Player.REPEAT_MODE_ONE
+            ) {
+                playTracker.onRepeatOrLoop(current.currentMediaItem?.mediaId)
             }
         }
     }
@@ -239,7 +267,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun setClean(on: Boolean) {
         prefs.cleanTitles = on
         library = library.copy(cleanTitles = on, index = LibraryIndex.build(library.songs, on))
-        picksStamp = Int.MIN_VALUE
     }
 
     fun onPermission(granted: Boolean) {
@@ -376,7 +403,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             warning = warning,
             scanError = scanError,
         )
-        picksStamp = Int.MIN_VALUE
     }
 
     private var rescanJob: kotlinx.coroutines.Job? = null
@@ -388,19 +414,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun quickPicks(): List<Song> {
-        val songs = library.songs
-        if (picksStamp != songs.size) {
-            picksStamp = songs.size
-            picksCache = if (songs.isEmpty()) {
-                emptyList()
-            } else {
-                val seed = songs.size * 31L xor songs.first().id.hashCode().toLong() xor songs.last().id.hashCode().toLong()
-                songs.shuffled(Random(seed)).take(12)
-            }
-        }
-        return picksCache
+    fun playCount(song: Song): Int {
+        playRevision
+        return playBook.countFor(song)
     }
+
+    fun mostReplayed(limit: Int = 12): List<Song> {
+        playRevision
+        return playBook.mostReplayed(library.songs, limit)
+    }
+
+    fun quickPicks(): List<Song> = mostReplayed(12)
 
     fun sortedSongs(): List<Song> {
         val index = library.index
@@ -647,6 +671,32 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val ids = ArrayList<String>(current.mediaItemCount)
         for (i in 0 until current.mediaItemCount) ids += current.getMediaItemAt(i).mediaId
         prefs.saveQueue(ids, current.currentMediaItemIndex, current.currentPosition)
+    }
+
+    private fun maybeCountPlay(current: Player) {
+        val mediaId = current.currentMediaItem?.mediaId
+        playTracker.onMediaItem(mediaId)
+        if (!playTracker.onPlaying(mediaId, current.isPlaying)) return
+        val song = mediaId?.let { library.index.byId[it] } ?: songFromPlayer(current) ?: return
+        playBook.record(song, System.currentTimeMillis())
+        playStore.save(playBook)
+        playRevision += 1
+    }
+
+    private fun songFromPlayer(current: Player): Song? {
+        val item = current.currentMediaItem ?: return null
+        val uri = item.localConfiguration?.uri?.toString().orEmpty()
+        return Song(
+            id = item.mediaId,
+            uri = uri,
+            title = item.mediaMetadata.title?.toString().orEmpty(),
+            artist = item.mediaMetadata.artist?.toString().orEmpty(),
+            album = item.mediaMetadata.albumTitle?.toString().orEmpty(),
+            albumArtist = "",
+            filename = uri.substringAfterLast('/'),
+            folderKey = "",
+            folderName = "",
+        )
     }
 
     private fun watchStore() {

@@ -66,7 +66,7 @@ fun ExploreScreen(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
             value = vm.query,
             onValueChange = { vm.query = it },
             modifier = Modifier.fillMaxWidth().padding(horizontal = pane.pad, vertical = 8.dp),
-            placeholder = { Text("Search songs, albums, artists") },
+            placeholder = { Text("Search songs and artists") },
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = Color(0xFFB3B3B3)) },
             singleLine = true,
             shape = RoundedCornerShape(22.dp),
@@ -77,7 +77,7 @@ fun ExploreScreen(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
             Column(Modifier.padding(pane.pad)) {
                 Text("Search your library", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
-                Text("Find songs, albums, and artists stored on this device.", color = Dim)
+                Text("Find songs and artists stored on this device.", color = Dim)
                 val liked = vm.library.playlists.firstOrNull { it.id == "liked" }
                 val count = liked?.songIds?.count { index.byId.containsKey(it) } ?: 0
                 if (liked != null && count > 0) {
@@ -88,7 +88,7 @@ fun ExploreScreen(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
             return
         }
         val result = index.search(query)
-        if (result.songs.isEmpty() && result.albums.isEmpty() && result.artists.isEmpty()) {
+        if (result.songs.isEmpty() && result.artists.isEmpty()) {
             Column(Modifier.padding(pane.pad)) {
                 Text("No matches", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text("Nothing in your library matches “$query”.", color = Dim)
@@ -102,20 +102,16 @@ fun ExploreScreen(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
                 item {
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = pane.pad), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         result.artists.take(12).forEach { artist ->
-                            MediaCard(artist.name, "", artist.name, artist.artSongId?.let(index.byId::get), card, circle = true) {
+                            val count = artist.songIds.size
+                            MediaCard(
+                                artist.name,
+                                if (count == 1) "1 song" else "$count songs",
+                                artist.name,
+                                artist.artSongId?.let(index.byId::get),
+                                card,
+                                circle = true,
+                            ) {
                                 vm.open(Screen.Artist(artist.id))
-                            }
-                        }
-                    }
-                }
-            }
-            if (result.albums.isNotEmpty()) {
-                item { GroupLabel("Albums") }
-                item {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = pane.pad), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        result.albums.take(12).forEach { album ->
-                            MediaCard(album.name, album.artist, album.name, album.artSongId?.let(index.byId::get), card) {
-                                vm.open(Screen.Album(album.key))
                             }
                         }
                     }
@@ -126,7 +122,7 @@ fun ExploreScreen(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
                 items(result.songs, key = { it.id }) { song ->
                     SongRow(song, index.show(song), song.id == vm.now.songId, vm.now.playing, {
                         vm.play(result.songs, song.id, false)
-                    }, { onMenu(song) })
+                    }, { onMenu(song) }, playCount = vm.playCount(song))
                 }
             }
         }
@@ -143,7 +139,7 @@ fun LibraryScreen(
     onAdd: () -> Unit,
     onCreate: () -> Unit,
 ) {
-    val chips = listOf("songs" to "Songs", "albums" to "Albums", "artists" to "Artists", "folders" to "Folders", "playlists" to "Playlists")
+    val chips = listOf("songs" to "Songs", "artists" to "Artists", "folders" to "Folders", "playlists" to "Playlists")
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = pane.pad, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Library", color = Ink, modifier = Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -160,7 +156,6 @@ fun LibraryScreen(
             LinearProgressIndicator(Modifier.fillMaxWidth(), color = YtRed, trackColor = Color.Transparent)
         }
         when (vm.chip) {
-            "albums" -> AlbumGrid(vm, pane)
             "artists" -> ArtistGrid(vm, pane)
             "folders" -> FolderGrid(vm, pane)
             "playlists" -> PlaylistIndex(vm, onCreate)
@@ -188,30 +183,7 @@ private fun SongIndex(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit, o
             items(songs, key = { it.id }) { song ->
                 SongRow(song, vm.library.index.show(song), song.id == vm.now.songId, vm.now.playing, {
                     vm.play(songs, song.id, false)
-                }, { onMenu(song) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun AlbumGrid(vm: PlayerViewModel, pane: Pane) {
-    val albums = vm.library.index.albumList
-    if (albums.isEmpty()) {
-        Text("No albums yet.", color = Dim, modifier = Modifier.padding(pane.pad))
-        return
-    }
-    val card = if (pane.wide) 168.dp else 148.dp
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(card),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(pane.pad),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        items(albums, key = { it.key }) { album ->
-            MediaCard(album.name, album.artist, album.name, album.artSongId?.let { vm.library.index.byId[it] }, card) {
-                vm.open(Screen.Album(album.key))
+                }, { onMenu(song) }, playCount = vm.playCount(song))
             }
         }
     }
@@ -233,7 +205,15 @@ private fun ArtistGrid(vm: PlayerViewModel, pane: Pane) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         items(artists, key = { it.id }) { artist ->
-            MediaCard(artist.name, "", artist.name, artist.artSongId?.let { vm.library.index.byId[it] }, card, circle = true) {
+            val count = artist.songIds.size
+            MediaCard(
+                artist.name,
+                if (count == 1) "1 song" else "$count songs",
+                artist.name,
+                artist.artSongId?.let { vm.library.index.byId[it] },
+                card,
+                circle = true,
+            ) {
                 vm.open(Screen.Artist(artist.id))
             }
         }
@@ -251,7 +231,7 @@ private fun FolderGrid(vm: PlayerViewModel, pane: Pane) {
         items(folders, key = { it.key }) { folder ->
             val art = folder.songIds.firstOrNull()?.let { vm.library.index.byId[it] }
             Row(
-                Modifier.fillMaxWidth().height(72.dp).clickable { vm.open(Screen.Folder(folder.key)) }.padding(horizontal = pane.pad),
+                Modifier.fillMaxWidth().height(72.dp).songRowPress { vm.open(Screen.Folder(folder.key)) }.padding(horizontal = pane.pad),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Cover(art, folder.name, Modifier.size(48.dp), corner = 4.dp)
@@ -309,32 +289,28 @@ fun ArtistScreen(vm: PlayerViewModel, id: String, pane: Pane, onMenu: (Song) -> 
         return
     }
     val songs = artist.songIds.mapNotNull { vm.library.index.byId[it] }
-    val albums = artist.albumKeys.mapNotNull { vm.library.index.albums[it] }
     Column(Modifier.fillMaxSize()) {
         BackTitle("", vm::back)
         LazyVerticalGrid(columns = GridCells.Fixed(1), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                HeroBlock(pane, artist.name, "${songs.size} songs · ${albums.size} albums", "", artist.artSongId?.let { vm.library.index.byId[it] }, artist.name, circle = true, {
-                    vm.play(songs, songs.firstOrNull()?.id, false)
-                }, { vm.play(songs, null, true) }, songs.isNotEmpty())
-            }
-            if (albums.isNotEmpty()) {
-                item { GroupLabel("Albums") }
-                item {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = pane.pad), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        albums.forEach { album ->
-                            MediaCard(album.name, album.artist, album.name, album.artSongId?.let { vm.library.index.byId[it] }, if (pane.wide) 148.dp else 132.dp) {
-                                vm.open(Screen.Album(album.key))
-                            }
-                        }
-                    }
-                }
+                HeroBlock(
+                    pane,
+                    artist.name,
+                    if (songs.size == 1) "1 song" else "${songs.size} songs",
+                    "",
+                    artist.artSongId?.let { vm.library.index.byId[it] },
+                    artist.name,
+                    circle = true,
+                    onPlay = { vm.play(songs, songs.firstOrNull()?.id, false) },
+                    onShuffle = { vm.play(songs, null, true) },
+                    enabled = songs.isNotEmpty(),
+                )
             }
             item { GroupLabel("Songs") }
             items(songs, key = { it.id }) { song ->
                 SongRow(song, vm.library.index.show(song), song.id == vm.now.songId, vm.now.playing, {
                     vm.play(songs, song.id, false)
-                }, { onMenu(song) })
+                }, { onMenu(song) }, playCount = vm.playCount(song))
             }
         }
     }
@@ -388,7 +364,7 @@ fun PlaylistScreen(vm: PlayerViewModel, id: String, pane: Pane, onMenu: (Song) -
             items(songs, key = { it.id }) { song ->
                 SongRow(song, vm.library.index.show(song), song.id == vm.now.songId, vm.now.playing, {
                     vm.play(songs, song.id, false)
-                }, { onMenu(song) })
+                }, { onMenu(song) }, playCount = vm.playCount(song))
             }
         }
     }
@@ -488,7 +464,7 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
             )
             Spacer(Modifier.height(8.dp))
             Pill("Allow background playback", false, onBattery)
-            Text("Music v10", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
+            Text("Music v11", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
         }
     }
 }
@@ -516,7 +492,7 @@ private fun DetailSongs(
             items(songs, key = { it.id }) { song ->
                 SongRow(song, vm.library.index.show(song), song.id == vm.now.songId, vm.now.playing, {
                     vm.play(songs, song.id, false)
-                }, { onMenu(song) })
+                }, { onMenu(song) }, playCount = vm.playCount(song))
             }
         }
     }
@@ -572,7 +548,7 @@ private fun HeroCopy(
         if (subtitle.isNotBlank()) Text(subtitle, color = Color(0xFFCCCCCC), modifier = Modifier.padding(top = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (meta.isNotBlank()) Text(meta, color = Dim, modifier = Modifier.padding(top = 4.dp))
         Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Pill("Play", true, onPlay, Icons.Filled.PlayArrow, enabled)
+            Pill("Play all", true, onPlay, Icons.Filled.PlayArrow, enabled)
             Pill("Shuffle", false, onShuffle, Icons.Filled.Shuffle, enabled)
             if (extra != null) extra()
         }
@@ -584,7 +560,7 @@ private fun PlaylistLine(vm: PlayerViewModel, playlist: Playlist) {
     val count = playlist.songIds.count { vm.library.index.byId.containsKey(it) }
     val art = playlist.songIds.firstNotNullOfOrNull { vm.library.index.byId[it] }
     Row(
-        Modifier.fillMaxWidth().height(64.dp).clickable { vm.open(Screen.Playlist(playlist.id)) }.padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().height(64.dp).songRowPress { vm.open(Screen.Playlist(playlist.id)) }.padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Cover(if (playlist.system) null else art, playlist.name, Modifier.size(48.dp), corner = 4.dp, liked = playlist.system)

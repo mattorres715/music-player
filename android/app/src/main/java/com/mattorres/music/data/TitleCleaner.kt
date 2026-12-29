@@ -25,6 +25,7 @@ object TitleCleaner {
     private val spaces = Regex("""\s{2,}""")
     private val wrapUnderscore = Regex("""^_+|_+$""")
     private val leadingNumber = Regex("""^\d{1,3}\s*[-._)]\s+""")
+    private val leadingTrackSpace = Regex("""^\d{1,3}\s+""")
     private val artistTitle = Regex("""^(.+?)\s+[-–—]\s+(.+)$""")
     private val missingArtists = setOf(
         "",
@@ -75,8 +76,31 @@ object TitleCleaner {
     }
 
     fun splitArtistTitle(value: String?): Pair<String, String>? {
-        val text = leadingNumber.replace(cleanTrackText(value), "")
-        return splitCore(text) ?: splitCore(spaces.replace(text.replace('_', ' '), " ").trim())
+        val cleaned = cleanTrackText(value)
+        val spaced = spaces.replace(cleaned.replace('_', ' '), " ").trim()
+        return splitSmart(cleaned) ?: splitSmart(spaced)
+    }
+
+    private fun splitSmart(text: String): Pair<String, String>? {
+        val stripped = leadingNumber.replace(text, "")
+        val split = splitCore(stripped) ?: splitCore(text) ?: return null
+        val left = split.first
+        val right = split.second
+        if (ArtistNames.hasFeaturing(right) && !ArtistNames.hasFeaturing(left)) {
+            val title = stripTrackPrefix(left, allowSpace = true)
+            if (title.isEmpty() || isMissingName(right)) return null
+            return right to title
+        }
+        val artist = stripTrackPrefix(left, allowSpace = false).ifBlank { left }
+        if (artist.isEmpty() || right.isEmpty() || isMissingName(artist)) return null
+        return artist to right
+    }
+
+    private fun stripTrackPrefix(value: String, allowSpace: Boolean): String {
+        val dashed = leadingNumber.replace(value, "")
+        if (dashed != value) return dashed.trim()
+        if (allowSpace) return leadingTrackSpace.replace(value, "").trim()
+        return value.trim()
     }
 
     private fun splitCore(text: String): Pair<String, String>? {
@@ -93,6 +117,7 @@ object TitleCleaner {
         album: String?,
         filename: String?,
         clean: Boolean = true,
+        albumArtist: String? = null,
     ): DisplayFields {
         val rawTitle = title.orEmpty()
         val rawArtist = artist.orEmpty()
@@ -101,6 +126,9 @@ object TitleCleaner {
         if (!clean) return DisplayFields(rawTitle, rawArtist, rawAlbum)
         var shownTitle = cleanTrackText(rawTitle)
         var shownArtist = if (unknownArtist(rawArtist)) "" else cleanTrackText(rawArtist)
+        if (shownArtist.isEmpty() && !unknownArtist(albumArtist.orEmpty())) {
+            shownArtist = cleanTrackText(albumArtist)
+        }
         if (shownArtist.isEmpty()) {
             val fromTitle = splitArtistTitle(rawTitle)
             val fromFile = splitArtistTitle(file)
