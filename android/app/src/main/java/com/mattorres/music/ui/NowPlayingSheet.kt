@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 class NowPlayingSheetState {
@@ -55,35 +54,45 @@ fun NowPlayingOverlay(
     var heightPx by remember { mutableFloatStateOf(1f) }
 
     LaunchedEffect(wanted) {
-        if (wanted) {
-            sheet.visible = true
-            sheet.progress.animateTo(1f, SheetSpring)
-        } else if (sheet.visible) {
-            sheet.progress.animateTo(0f, SheetSpring)
-            sheet.visible = false
+        try {
+            if (wanted) {
+                sheet.visible = true
+                sheet.progress.animateTo(1f, SheetSpring)
+            } else if (sheet.visible) {
+                sheet.progress.animateTo(0f, SheetSpring)
+                sheet.visible = false
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (!wanted) {
+                runCatching { sheet.progress.snapTo(0f) }
+                sheet.visible = false
+            }
         }
     }
 
-    PredictiveBackHandler(enabled = sheet.visible && sheet.progress.value > 0.02f) { events ->
+    PredictiveBackHandler(enabled = NowPlayingMotion.backHandlerEnabled(sheet.visible, sheet.progress.value)) { events ->
         try {
             events.collect { event ->
                 sheet.dragging = true
-                sheet.progress.snapTo((1f - event.progress).coerceIn(0f, 1f))
+                val back = if (event.progress.isFinite()) event.progress else 0f
+                sheet.progress.snapTo(NowPlayingMotion.clampProgress(1f - back))
             }
             sheet.dragging = false
             vm.npOpen = false
-            sheet.progress.animateTo(0f, SheetSpring)
-            sheet.visible = false
         } catch (cancelled: CancellationException) {
             sheet.dragging = false
-            sheet.progress.animateTo(1f, SheetSpring)
+            if (wanted && sheet.visible) {
+                runCatching { sheet.progress.animateTo(1f, SheetSpring) }
+            }
             throw cancelled
         }
     }
 
-    if (!sheet.visible && sheet.progress.value <= 0.001f) return
+    if (!NowPlayingMotion.dismissKeepsOverlayUntilSettled(sheet.visible, sheet.progress.value)) return
 
-    val progress = sheet.progress.value
+    val progress = NowPlayingMotion.clampProgress(sheet.progress.value)
     val dismiss: () -> Unit = {
         vm.npOpen = false
     }
@@ -91,13 +100,10 @@ fun NowPlayingOverlay(
     fun settle(velocityY: Float) {
         scope.launch {
             sheet.dragging = false
-            val collapse = sheet.progress.value <= 0.72f || velocityY > 1400f
-            if (collapse) {
+            if (NowPlayingMotion.shouldCollapse(sheet.progress.value, velocityY)) {
                 vm.npOpen = false
-                sheet.progress.animateTo(0f, SheetSpring)
-                sheet.visible = false
-            } else {
-                sheet.progress.animateTo(1f, SheetSpring)
+            } else if (wanted) {
+                runCatching { sheet.progress.animateTo(1f, SheetSpring) }
             }
         }
     }
@@ -105,11 +111,13 @@ fun NowPlayingOverlay(
     val nested = remember(heightPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!sheet.dragging && sheet.progress.value >= 0.999f) return Offset.Zero
-                if (available.y < 0f && sheet.progress.value < 1f) {
+                if (!sheet.dragging && NowPlayingMotion.clampProgress(sheet.progress.value) >= 0.999f) {
+                    return Offset.Zero
+                }
+                if (available.y < 0f && NowPlayingMotion.clampProgress(sheet.progress.value) < 1f) {
                     sheet.dragging = true
-                    val next = (sheet.progress.value - available.y / heightPx).coerceIn(0f, 1f)
-                    scope.launch { sheet.progress.snapTo(next) }
+                    val next = NowPlayingMotion.dragProgress(sheet.progress.value, available.y, heightPx)
+                    scope.launch { runCatching { sheet.progress.snapTo(next) } }
                     return Offset(0f, available.y)
                 }
                 return Offset.Zero
@@ -122,15 +130,15 @@ fun NowPlayingOverlay(
             ): Offset {
                 if (available.y > 0f) {
                     sheet.dragging = true
-                    val next = (sheet.progress.value - available.y / heightPx).coerceIn(0f, 1f)
-                    scope.launch { sheet.progress.snapTo(next) }
+                    val next = NowPlayingMotion.dragProgress(sheet.progress.value, available.y, heightPx)
+                    scope.launch { runCatching { sheet.progress.snapTo(next) } }
                     return Offset(0f, available.y)
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
-                if (sheet.dragging || sheet.progress.value < 0.999f) {
+                if (sheet.dragging || NowPlayingMotion.clampProgress(sheet.progress.value) < 0.999f) {
                     settle(available.y)
                     return available
                 }
@@ -139,6 +147,7 @@ fun NowPlayingOverlay(
         }
     }
 
+    val corner = NowPlayingMotion.sheetCornerDp(progress).dp
     Box(
         Modifier
             .fillMaxSize()
@@ -148,15 +157,18 @@ fun NowPlayingOverlay(
             Modifier
                 .fillMaxSize()
                 .offset {
-                    IntOffset(0, ((1f - progress) * heightPx).roundToInt())
+                    IntOffset(0, NowPlayingMotion.sheetOffsetY(progress, heightPx))
                 }
                 .graphicsLayer {
-                    val radius = (1f - progress) * 18.dp.toPx()
-                    shape = RoundedCornerShape(topStart = radius, topEnd = radius)
+                    val radius = NowPlayingMotion.sheetCornerDp(progress) * this.density
+                    val safeRadius = if (radius.isFinite()) radius.coerceAtLeast(0f) else 0f
+                    shape = RoundedCornerShape(topStart = safeRadius, topEnd = safeRadius)
                     clip = progress < 0.999f
                 }
-                .clip(RoundedCornerShape(topStart = ((1f - progress) * 18f).dp, topEnd = ((1f - progress) * 18f).dp))
-                .onSizeChanged { heightPx = it.height.toFloat().coerceAtLeast(1f) },
+                .clip(RoundedCornerShape(topStart = corner, topEnd = corner))
+                .onSizeChanged { size ->
+                    heightPx = NowPlayingMotion.safeHeightPx(size.height.toFloat())
+                },
         ) {
             NowPlaying(
                 vm = vm,
@@ -167,8 +179,8 @@ fun NowPlayingOverlay(
                 onMenu = onMenu,
                 onSheetDrag = { dragAmount ->
                     sheet.dragging = true
-                    val next = (sheet.progress.value - dragAmount / heightPx).coerceIn(0f, 1f)
-                    scope.launch { sheet.progress.snapTo(next) }
+                    val next = NowPlayingMotion.dragProgress(sheet.progress.value, dragAmount, heightPx)
+                    scope.launch { runCatching { sheet.progress.snapTo(next) } }
                 },
                 onSheetDragEnd = { velocity -> settle(velocity) },
             )
@@ -178,19 +190,21 @@ fun NowPlayingOverlay(
 
 @Composable
 fun Modifier.nowPlayingBackdrop(progress: Float): Modifier {
-    val scale = 1f - 0.05f * progress
-    val radius = (progress * 18f).dp
+    val clamped = NowPlayingMotion.clampProgress(progress)
+    val scale = NowPlayingMotion.backdropScale(clamped)
+    val radius = NowPlayingMotion.backdropCornerDp(clamped).dp
     return this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
             shape = RoundedCornerShape(radius)
-            clip = progress > 0.01f
+            clip = clamped > 0.01f
         }
 }
 
 @Composable
 fun NowPlayingScrim(progress: Float, modifier: Modifier = Modifier) {
-    if (progress <= 0.001f) return
-    Box(modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f * progress)))
+    val alpha = NowPlayingMotion.scrimAlpha(progress)
+    if (alpha <= 0.001f) return
+    Box(modifier.fillMaxSize().background(Color.Black.copy(alpha = alpha)))
 }

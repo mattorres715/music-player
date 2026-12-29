@@ -29,11 +29,11 @@ class AppPrefs(context: Context) {
         val raw = prefs.getString(PLAYLISTS, null) ?: return listOf(liked())
         return try {
             val array = JSONArray(raw)
-            val out = ArrayList<Playlist>(array.length())
+            val out = SafeCollections.arrayList<Playlist>(array.length())
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 val ids = obj.optJSONArray("songIds") ?: JSONArray()
-                val songIds = ArrayList<String>(ids.length())
+                val songIds = SafeCollections.arrayList<String>(ids.length())
                 for (j in 0 until ids.length()) songIds += ids.getString(j)
                 out += Playlist(
                     id = obj.getString("id"),

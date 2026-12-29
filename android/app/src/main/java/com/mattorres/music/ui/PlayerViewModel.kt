@@ -26,6 +26,7 @@ import com.mattorres.music.data.PlayCountBook
 import com.mattorres.music.data.PlayCountStore
 import com.mattorres.music.data.PlayCountTracker
 import com.mattorres.music.data.Playlist
+import com.mattorres.music.data.SafeCollections
 import com.mattorres.music.data.ScanSupport
 import com.mattorres.music.data.Song
 import com.mattorres.music.playback.ArtworkLoader
@@ -137,15 +138,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            publish()
-            maybeCountPlay(player)
-            if (events.containsAny(
-                    Player.EVENT_TIMELINE_CHANGED,
-                    Player.EVENT_MEDIA_ITEM_TRANSITION,
-                    Player.EVENT_POSITION_DISCONTINUITY,
-                )
-            ) {
-                persistQueue()
+            try {
+                publish()
+                maybeCountPlay(player)
+                if (events.containsAny(
+                        Player.EVENT_TIMELINE_CHANGED,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_POSITION_DISCONTINUITY,
+                    )
+                ) {
+                    persistQueue()
+                }
+            } catch (_: Exception) {
+                // A queue snapshot must never take down Now Playing or Home.
             }
         }
 
@@ -214,7 +219,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             prefs.lastPlayerError = detail
             PlaybackDiagnostics.playerStartError = detail
             library = library.copy(playerReady = false, playerError = detail)
-            snack = detail
         }
     }
 
@@ -514,7 +518,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             play(listOf(song), song.id, false)
             return
         }
-        val at = (current.currentMediaItemIndex + 1).coerceAtMost(current.mediaItemCount)
+        val at = (SafeCollections.boundedIndex(current.currentMediaItemIndex, current.mediaItemCount) + 1)
+            .coerceAtMost(current.mediaItemCount.coerceAtLeast(0))
         current.addMediaItem(at, song.toMediaItem(library.cleanTitles))
         snack = "Playing next"
     }
@@ -591,7 +596,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startPlayback(current: ExoPlayer, songs: List<Song>, start: Int, shuffle: Boolean) {
         current.shuffleModeEnabled = shuffle
-        current.setMediaItems(songs.map { it.toMediaItem(library.cleanTitles) }, start.coerceIn(0, songs.lastIndex), 0L)
+        current.setMediaItems(
+            songs.map { it.toMediaItem(library.cleanTitles) },
+            SafeCollections.boundedIndex(start, songs.size),
+            0L,
+        )
         current.prepare()
         current.play()
         keepBackgroundSession()
@@ -630,7 +639,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         restored = true
-        val index = prefs.queueIndex().coerceIn(0, songs.lastIndex)
+        val index = SafeCollections.boundedIndex(prefs.queueIndex(), songs.size)
         current.setMediaItems(songs.map { it.toMediaItem(library.cleanTitles) }, index, prefs.queuePos().coerceAtLeast(0L))
         current.prepare()
     }
@@ -639,10 +648,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val current = player ?: return
         val item = current.currentMediaItem
         val meta = item?.mediaMetadata
-        val start = current.currentMediaItemIndex + 1
-        val end = minOf(current.mediaItemCount, start + 100)
-        val queue = ArrayList<QueueRow>(end - start)
-        for (i in start until end) {
+        val count = current.mediaItemCount.coerceAtLeast(0)
+        val currentIndex = current.currentMediaItemIndex
+        val upcoming = SafeCollections.upcomingRange(currentIndex, count)
+        val queue = SafeCollections.arrayList<QueueRow>(SafeCollections.upcomingCapacity(currentIndex, count))
+        for (i in upcoming) {
             val media = current.getMediaItemAt(i)
             queue += QueueRow(
                 index = i,
@@ -652,7 +662,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         now = Now(
-            hasMedia = current.mediaItemCount > 0,
+            hasMedia = count > 0,
             songId = item?.mediaId,
             title = meta?.title?.toString().orEmpty(),
             artist = meta?.artist?.toString().orEmpty(),
@@ -661,16 +671,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             shuffle = current.shuffleModeEnabled,
             repeat = current.repeatMode,
             queue = queue,
-            queueLeft = (current.mediaItemCount - current.currentMediaItemIndex - 1).coerceAtLeast(0),
+            queueLeft = if (count <= 0) 0 else (count - SafeCollections.boundedIndex(currentIndex, count) - 1).coerceAtLeast(0),
         )
     }
 
     private fun persistQueue() {
         val current = player ?: return
-        if (current.mediaItemCount == 0) return
-        val ids = ArrayList<String>(current.mediaItemCount)
-        for (i in 0 until current.mediaItemCount) ids += current.getMediaItemAt(i).mediaId
-        prefs.saveQueue(ids, current.currentMediaItemIndex, current.currentPosition)
+        val count = current.mediaItemCount
+        if (count <= 0) return
+        val ids = SafeCollections.arrayList<String>(count)
+        for (i in 0 until count) ids += current.getMediaItemAt(i).mediaId
+        prefs.saveQueue(ids, SafeCollections.boundedIndex(current.currentMediaItemIndex, count), current.currentPosition)
     }
 
     private fun maybeCountPlay(current: Player) {

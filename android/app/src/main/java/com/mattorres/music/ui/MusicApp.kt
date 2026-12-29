@@ -162,14 +162,15 @@ fun MusicApp(vm: PlayerViewModel) {
     ) {
         val window = maxWidth
         val viewport = maxHeight
-        val rail = window >= 600.dp
-        val side = window >= 840.dp && vm.now.hasMedia
-        val contentWidth = window - (if (rail) 80.dp else 0.dp) - (if (side) 400.dp else 0.dp)
+        val windowDp = window.value
+        val rail = MusicLayout.rail(windowDp)
+        val side = MusicLayout.sidePlayer(windowDp, vm.now.hasMedia)
+        val contentWidth = MusicLayout.contentWidthDp(windowDp, vm.now.hasMedia).dp
         val pane = paneFor(contentWidth)
-        val overlayWanted = vm.npOpen && vm.now.hasMedia && !side
+        val overlayWanted = MusicLayout.overlayWanted(vm.npOpen, vm.now.hasMedia, windowDp)
         val sheet = rememberNowPlayingSheetState()
-        val sheetProgress = sheet.progress.value
-        val sheetShowing = sheet.visible || sheetProgress > 0.001f
+        val sheetProgress = NowPlayingMotion.clampProgress(sheet.progress.value)
+        val sheetShowing = NowPlayingMotion.dismissKeepsOverlayUntilSettled(sheet.visible, sheetProgress)
 
         BackHandler(enabled = vm.stackDepth > 0 && !sheetShowing) { vm.back() }
 
@@ -202,7 +203,7 @@ fun MusicApp(vm: PlayerViewModel) {
                 vm = vm,
                 sheet = sheet,
                 wanted = overlayWanted,
-                wide = window >= 720.dp,
+                wide = MusicLayout.nowPlayingWide(windowDp),
                 viewport = viewport,
                 onMenu = {
                     vm.now.songId?.let { id -> vm.library.index.byId[id] }?.let { menuSong = it }

@@ -38,7 +38,7 @@ object ScanSupport {
         readTags: (Song) -> AudioTags?,
         onEach: ((Int, Song) -> Unit)? = null,
     ): List<Song> {
-        val out = ArrayList<Song>(songs.size)
+        val out = SafeCollections.arrayList<Song>(songs.size)
         songs.forEachIndexed { index, song ->
             val enriched = enrichSong(song, fromFolder(song), readTags)
             out += enriched

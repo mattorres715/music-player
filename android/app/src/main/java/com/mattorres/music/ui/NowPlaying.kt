@@ -218,11 +218,11 @@ private fun PlayerBody(
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 20.dp else 8.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
-            val edge = minOf(maxWidth * 0.94f, artCap, 460.dp)
+            val edge = NowPlayingMotion.coverEdgeDp(maxWidth.value, artCap.value).dp
             Cover(
                 song,
                 now.title.ifBlank { "Music" },
-                Modifier.size(edge),
+                Modifier.size(edge.coerceAtLeast(0.dp)),
                 corner = 12.dp,
                 monogram = true,
                 maxPx = 900,
