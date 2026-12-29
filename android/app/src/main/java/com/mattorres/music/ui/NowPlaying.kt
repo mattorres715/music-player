@@ -2,6 +2,7 @@ package com.mattorres.music.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +56,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,8 +65,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
+import com.mattorres.music.data.ArtistNames
 import com.mattorres.music.data.Song
-import com.mattorres.music.data.norm
 import com.mattorres.music.ui.theme.Bg
 import com.mattorres.music.ui.theme.Dim
 import com.mattorres.music.ui.theme.Ink
@@ -83,13 +86,16 @@ fun NowPlaying(
     onClose: () -> Unit,
     onMenu: () -> Unit,
     viewport: Dp = 800.dp,
+    modifier: Modifier = Modifier,
+    onSheetDrag: ((Float) -> Unit)? = null,
+    onSheetDragEnd: ((Float) -> Unit)? = null,
 ) {
     val now = vm.now
     val song = now.songId?.let { vm.library.index.byId[it] }
     val accent = rememberTrackAccent(song, now.title.ifBlank { "Music" })
     var lower by remember { mutableStateOf(LowerTab.UpNext) }
     var info by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    Box(modifier.fillMaxSize().background(Bg)) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -102,13 +108,13 @@ fun NowPlaying(
         )
         if (side || !wide) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                TopBar(vm, song, side, onClose, onMenu)
+                TopBar(vm, song, side, onClose, onMenu, onSheetDrag, onSheetDragEnd)
                 PlayerBody(vm, viewport, compact = true, onMenu = onMenu, onUpNext = { lower = LowerTab.UpNext }, onInfo = { info = true })
                 LowerSection(vm, lower, onSelect = { lower = it }, onClose = onClose, side = side)
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                TopBar(vm, song, side, onClose, onMenu)
+                TopBar(vm, song, side, onClose, onMenu, onSheetDrag, onSheetDragEnd)
                 Row(
                     Modifier.fillMaxSize().padding(horizontal = 28.dp),
                     horizontalArrangement = Arrangement.spacedBy(28.dp),
@@ -136,9 +142,34 @@ fun NowPlaying(
 }
 
 @Composable
-private fun TopBar(vm: PlayerViewModel, song: Song?, side: Boolean, onClose: () -> Unit, onMenu: () -> Unit) {
+private fun TopBar(
+    vm: PlayerViewModel,
+    song: Song?,
+    side: Boolean,
+    onClose: () -> Unit,
+    onMenu: () -> Unit,
+    onSheetDrag: ((Float) -> Unit)? = null,
+    onSheetDragEnd: ((Float) -> Unit)? = null,
+) {
     val now = vm.now
-    Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+    val dragModifier = if (onSheetDrag != null && onSheetDragEnd != null) {
+        Modifier.pointerInput(Unit) {
+            val tracker = VelocityTracker()
+            detectVerticalDragGestures(
+                onDragStart = { tracker.resetTracking() },
+                onVerticalDrag = { change, dragAmount ->
+                    change.consume()
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    onSheetDrag(dragAmount)
+                },
+                onDragEnd = { onSheetDragEnd(tracker.calculateVelocity().y) },
+                onDragCancel = { onSheetDragEnd(0f) },
+            )
+        }
+    } else {
+        Modifier
+    }
+    Row(Modifier.fillMaxWidth().height(56.dp).then(dragModifier), verticalAlignment = Alignment.CenterVertically) {
         if (!side) {
             IconButton(onClick = onClose) {
                 Icon(Icons.Filled.KeyboardArrowDown, "Close player", tint = Ink)
@@ -149,8 +180,9 @@ private fun TopBar(vm: PlayerViewModel, song: Song?, side: Boolean, onClose: () 
         Text(
             sourceLabel(song, now.album),
             modifier = Modifier.weight(1f).clickable {
-                val key = now.songId?.let { vm.library.index.songAlbumKey[it] } ?: return@clickable
-                vm.open(Screen.Album(key))
+                val credit = song?.let { vm.library.index.show(it).artist } ?: now.artist
+                val id = ArtistNames.groupId(credit)
+                if (vm.library.index.artists.containsKey(id)) vm.open(Screen.Artist(id))
                 if (!side) onClose()
             },
             color = Ink,
@@ -214,7 +246,8 @@ private fun PlayerBody(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp).clickable {
-                    val id = norm(now.artist)
+                    val credit = song?.let { vm.library.index.show(it).artist } ?: now.artist
+                    val id = ArtistNames.groupId(credit)
                     if (vm.library.index.artists.containsKey(id)) vm.open(Screen.Artist(id))
                 },
             )
@@ -447,7 +480,7 @@ private fun FolderBlock(vm: PlayerViewModel) {
         val shown = vm.library.index.show(item)
         SongRow(item, shown, item.id == vm.now.songId, vm.now.playing, {
             vm.play(songs, item.id, false)
-        }, {}, showMenu = false)
+        }, {}, showMenu = false, playCount = vm.playCount(item))
     }
 }
 

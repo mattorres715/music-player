@@ -184,14 +184,16 @@ fun SongRow(
     onPlay: () -> Unit,
     onMenu: () -> Unit,
     showMenu: Boolean = true,
+    playCount: Int = 0,
 ) {
+    val plays = playCountLabel(playCount)
     Row(
         Modifier
             .fillMaxWidth()
             .height(64.dp)
             .clip(RoundedCornerShape(4.dp))
             .background(if (active) Color.White.copy(alpha = 0.06f) else Color.Transparent)
-            .clickable(onClick = onPlay)
+            .songRowPress(onClick = onPlay)
             .padding(start = 12.dp, end = if (showMenu) 0.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -214,6 +216,14 @@ fun SongRow(
                     fontSize = 13.sp,
                     color = Muted,
                 )
+                if (plays != null) {
+                    Text(
+                        plays,
+                        color = Dim,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
                 if (song.durationMs > 0) {
                     Text(
                         formatTime(song.durationMs),
@@ -285,7 +295,7 @@ fun MediaCard(
     liked: Boolean = false,
     onClick: () -> Unit,
 ) {
-    Column(Modifier.width(width).clickable(onClick = onClick)) {
+    Column(Modifier.width(width).pressableTile(onClick = onClick)) {
         Cover(
             song = if (liked) null else song,
             seed = seed,
@@ -455,7 +465,7 @@ fun MiniPlayer(vm: PlayerViewModel, onOpen: () -> Unit) {
         }
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.weight(1f).fillMaxHeight().clickable(onClick = onOpen).padding(start = 8.dp),
+                Modifier.weight(1f).fillMaxHeight().songRowPress(onClick = onOpen).padding(start = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Cover(song, now.title.ifBlank { "Music" }, Modifier.size(44.dp), corner = 6.dp)

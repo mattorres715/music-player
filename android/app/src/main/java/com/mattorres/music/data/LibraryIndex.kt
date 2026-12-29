@@ -38,7 +38,13 @@ class LibraryIndex(
                 has(song.title, song.artist, song.album, song.filename, cleaned.title, cleaned.artist, cleaned.album)
             },
             albums = albumList.filter { has(it.name, it.artist) },
-            artists = artistList.filter { has(it.name) },
+            artists = artistList.filter { artist ->
+                has(artist.name) || artist.songIds.any { id ->
+                    val song = byId[id] ?: return@any false
+                    val cleaned = shown[id]
+                    has(song.artist, song.albumArtist, cleaned?.artist)
+                }
+            },
         )
     }
 
@@ -59,7 +65,9 @@ class LibraryIndex(
 
             for (song in songs) {
                 byId[song.id] = song
-                val fields = TitleCleaner.displayFields(song.title, song.artist, song.album, song.filename, clean)
+                val fields = TitleCleaner.displayFields(
+                    song.title, song.artist, song.album, song.filename, clean, song.albumArtist,
+                )
                 shown[song.id] = fields
                 val albumArtist = albumArtistOf(song, fields, clean)
                 val albumName = fields.album.ifBlank { "Unknown album" }
@@ -71,9 +79,11 @@ class LibraryIndex(
                 if (album.year.isEmpty() && song.year.isNotEmpty()) album.year = song.year
                 if (song.addedAt > album.added) album.added = song.addedAt
 
-                val artistName = fields.artist.ifBlank { "Unknown artist" }
-                val artistId = norm(artistName)
-                val artist = artistAcc.getOrPut(artistId) { ArtistAcc(artistName) }
+                val credit = fields.artist.ifBlank { "Unknown artist" }
+                val primary = ArtistNames.primaryArtist(credit)
+                val artistId = ArtistNames.groupId(credit)
+                val artist = artistAcc.getOrPut(artistId) { ArtistAcc(primary) }
+                artist.names += primary
                 artist.ids += song.id
                 if (key !in artist.albums) artist.albums += key
                 if (artist.art == null) artist.art = song.id
@@ -88,13 +98,21 @@ class LibraryIndex(
             }
             val artists = artistAcc.mapValues { (id, acc) ->
                 acc.ids.sortWith { a, b -> compareTitle(shown.getValue(a), shown.getValue(b), collator) }
-                Artist(id, acc.name, acc.ids.toList(), acc.albums.toList(), acc.art)
+                Artist(id, ArtistNames.preferredDisplayName(acc.names), acc.ids.toList(), acc.albums.toList(), acc.art)
             }
             val songList = songs.sortedWith { a, b ->
                 compareTitle(shown.getValue(a.id), shown.getValue(b.id), collator)
             }
             val albumList = albums.values.sortedWith { a, b -> collator.compare(a.name, b.name) }
-            val artistList = artists.values.sortedWith { a, b -> collator.compare(a.name, b.name) }
+            val artistList = artists.values.sortedWith { a, b ->
+                val aUnknown = ArtistNames.isUnknown(a.name)
+                val bUnknown = ArtistNames.isUnknown(b.name)
+                when {
+                    aUnknown != bUnknown -> if (aUnknown) 1 else -1
+                    a.songIds.size != b.songIds.size -> b.songIds.size - a.songIds.size
+                    else -> collator.compare(a.name, b.name)
+                }
+            }
             val recent = songs.sortedWith(
                 compareByDescending<Song> { it.addedAt }.thenBy { shown.getValue(it.id).title },
             )
@@ -140,5 +158,6 @@ private class AlbumAcc(val name: String, val artist: String) {
 private class ArtistAcc(val name: String) {
     val ids = mutableListOf<String>()
     val albums = mutableListOf<String>()
+    val names = mutableListOf<String>()
     var art: String? = null
 }

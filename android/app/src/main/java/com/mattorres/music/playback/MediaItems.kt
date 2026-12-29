@@ -7,7 +7,7 @@ import com.mattorres.music.data.Song
 import com.mattorres.music.data.TitleCleaner
 
 fun Song.toMediaItem(clean: Boolean): MediaItem {
-    val fields = TitleCleaner.displayFields(title, artist, album, filename, clean)
+    val fields = TitleCleaner.displayFields(title, artist, album, filename, clean, albumArtist)
     return MediaItem.Builder()
         .setMediaId(id)
         .setUri(Uri.parse(uri))

@@ -149,7 +149,7 @@ fun HomeScreen(
 @Composable
 private fun RichHome(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
     val index = vm.library.index
-    val picks = vm.quickPicks().take(if (pane.wide) 12 else 8)
+    val replayed = vm.mostReplayed(if (pane.wide) 12 else 8)
     val card = if (pane.width < 420.dp) 132.dp else if (pane.wide) 168.dp else 148.dp
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         DialGrid(vm, pane.pad)
@@ -163,24 +163,34 @@ private fun RichHome(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
             }
         }
         SectionHeader(
-            "Quick picks",
+            "Most replayed",
             pane.pad,
             trailing = {
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).background(Ink).clickable { vm.shuffleAll() },
+                    Modifier.size(40.dp).clip(CircleShape).background(Ink).pressableTile {
+                        if (replayed.isNotEmpty()) vm.play(replayed, replayed.first().id, false)
+                    },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Filled.PlayArrow, "Shuffle library", tint = Color(0xFF111111))
+                    Icon(Icons.Filled.PlayArrow, "Play all", tint = Color(0xFF111111))
                 }
             },
         )
-        QuickPicks(vm, picks, onMenu)
-        if (index.albumList.isNotEmpty()) {
-            SectionHeader("Albums", pane.pad, action = "See all", onAction = { vm.seeAll("albums") })
+        MostReplayed(vm, replayed, onMenu)
+        if (index.artistList.isNotEmpty()) {
+            SectionHeader("Artists", pane.pad, action = "See all", onAction = { vm.seeAll("artists") })
             Shelf(pane.pad) {
-                index.albumList.take(18).forEach { album ->
-                    val art = album.artSongId?.let { index.byId[it] }
-                    MediaCard(album.name, album.artist, album.name, art, card) { vm.open(Screen.Album(album.key)) }
+                index.artistList.take(18).forEach { artist ->
+                    val art = artist.artSongId?.let { index.byId[it] }
+                    val count = artist.songIds.size
+                    MediaCard(
+                        artist.name,
+                        if (count == 1) "1 song" else "$count songs",
+                        artist.name,
+                        art,
+                        card,
+                        circle = true,
+                    ) { vm.open(Screen.Artist(artist.id)) }
                 }
             }
         }
@@ -189,19 +199,20 @@ private fun RichHome(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit) {
 }
 
 @Composable
-private fun QuickPicks(vm: PlayerViewModel, picks: List<Song>, onMenu: (Song) -> Unit) {
-    SongColumns(picks) { song -> QuickRow(vm, picks, song, onMenu) }
+private fun MostReplayed(vm: PlayerViewModel, songs: List<Song>, onMenu: (Song) -> Unit) {
+    SongColumns(songs) { song -> MostReplayedRow(vm, songs, song, onMenu) }
 }
 
 @Composable
-private fun QuickRow(vm: PlayerViewModel, picks: List<Song>, song: Song, onMenu: (Song) -> Unit) {
+private fun MostReplayedRow(vm: PlayerViewModel, songs: List<Song>, song: Song, onMenu: (Song) -> Unit) {
     SongRow(
         song,
         vm.library.index.show(song),
         song.id == vm.now.songId,
         vm.now.playing,
-        { vm.play(picks, song.id, false) },
+        { vm.play(songs, song.id, false) },
         { onMenu(song) },
+        playCount = vm.playCount(song),
     )
 }
 
@@ -239,7 +250,7 @@ private fun FolderHome(vm: PlayerViewModel, pane: Pane) {
                 Modifier
                     .fillMaxWidth()
                     .height(72.dp)
-                    .clickable { vm.open(Screen.Folder(folder.key)) }
+                    .songRowPress { vm.open(Screen.Folder(folder.key)) }
                     .padding(horizontal = pane.pad),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -264,6 +275,7 @@ private fun SongList(songs: List<Song>, vm: PlayerViewModel, onMenu: (Song) -> U
                 vm.now.playing,
                 { vm.play(songs, song.id, false) },
                 { onMenu(song) },
+                playCount = vm.playCount(song),
             )
         }
     }
@@ -311,8 +323,8 @@ private fun DialTile(dial: Dial, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
+            .pressableTile(onClick = onClick)
+            .clip(RoundedCornerShape(12.dp)),
     ) {
         when (dial) {
             Dial.Liked -> {
