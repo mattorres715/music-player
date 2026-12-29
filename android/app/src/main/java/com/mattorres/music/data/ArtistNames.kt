@@ -16,6 +16,7 @@ object ArtistNames {
     private val guestAmp = Regex("""\s+[&＆]\s+.*$""")
     private val guestComma = Regex(""",\s+""")
     private val nameKeepComma = setOf("the")
+    private val featuredSplit = Regex("""\s*(?:,|&|＆|/|\band\b|\bx\b)\s*""", RegexOption.IGNORE_CASE)
 
     fun hasFeaturing(value: String?): Boolean = featuring.containsMatchIn(value.orEmpty())
 
@@ -39,6 +40,44 @@ object ArtistNames {
     }
 
     fun groupId(raw: String?): String = norm(primaryArtist(raw))
+
+    /**
+     * Guest names after `ft.`, `feat.`, or `featuring`. Used to treat
+     * "Aaliyah feat. Drake" as related to other Drake tracks.
+     */
+    fun featuredArtists(raw: String?): List<String> {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return emptyList()
+        val match = featuring.find(trimmed) ?: return emptyList()
+        val tail = trimmed.substring(match.range.last + 1)
+            .trim()
+            .trimStart('.')
+            .trim()
+            .trim(')', ']', '(', '[', ' ', '-', '–', '—')
+        if (tail.isEmpty()) return emptyList()
+        return tail.split(featuredSplit)
+            .map { it.trim().trim(')', ']', '(', '[') }
+            .filter { it.isNotEmpty() && !isUnknown(it) }
+    }
+
+    /** Normalized primary + featured names, skipping unknown credits. */
+    fun creditedIds(raw: String?): Set<String> {
+        val ids = linkedSetOf<String>()
+        val primary = groupId(raw)
+        if (primary.isNotEmpty() && primary != "unknown artist") ids += primary
+        featuredArtists(raw).forEach { name ->
+            val id = norm(name)
+            if (id.isNotEmpty() && id != "unknown artist") ids += id
+        }
+        return ids
+    }
+
+    fun artistsOverlap(left: String?, right: String?): Boolean {
+        val a = creditedIds(left)
+        if (a.isEmpty()) return false
+        val b = creditedIds(right)
+        return a.any { it in b }
+    }
 
     fun preferredDisplayName(candidates: Collection<String>): String {
         val usable = candidates.map { it.trim() }.filter { it.isNotEmpty() && !isUnknown(it) }

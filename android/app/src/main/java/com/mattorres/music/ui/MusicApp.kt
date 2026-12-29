@@ -72,6 +72,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -181,15 +182,15 @@ fun MusicApp(vm: PlayerViewModel) {
                     if (vm.library.scanning) {
                         LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = YtRed, trackColor = Color.Transparent)
                     }
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                         ScreenBody(vm, pane, allow, pick, battery, { adding = true }, { menuSong = it }, { deleting = it }, { creating = true; createFor = null })
                     }
-                    if (!side && vm.now.hasMedia) MiniPlayer(vm) { vm.npOpen = true }
+                    if (!side && vm.now.hasMedia) MiniPlayer(vm) { vm.openNowPlaying() }
                     if (!rail) BottomTabs(vm.tab, vm::selectTab)
                 }
                 if (side) {
                     Box(Modifier.width(400.dp).fillMaxHeight().background(Bg)) {
-                        NowPlaying(vm, wide = false, side = true, viewport = viewport, onClose = { vm.npOpen = false }, onMenu = {
+                        NowPlaying(vm, wide = false, side = true, viewport = viewport, onClose = { vm.closeNowPlaying() }, onMenu = {
                             vm.now.songId?.let { id -> vm.library.index.byId[id] }?.let { menuSong = it }
                         })
                     }
@@ -205,6 +206,7 @@ fun MusicApp(vm: PlayerViewModel) {
                 wanted = overlayWanted,
                 wide = MusicLayout.nowPlayingWide(windowDp),
                 viewport = viewport,
+                openRequest = vm.npRequest,
                 onMenu = {
                     vm.now.songId?.let { id -> vm.library.index.byId[id] }?.let { menuSong = it }
                 },

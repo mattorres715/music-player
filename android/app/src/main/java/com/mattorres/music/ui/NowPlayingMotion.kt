@@ -20,6 +20,18 @@ object MusicLayout {
     fun overlayWanted(npOpen: Boolean, hasMedia: Boolean, windowWidthDp: Float): Boolean =
         npOpen && hasMedia && !sidePlayer(windowWidthDp, hasMedia)
 
+    /** Mini-player tap always requests Now Playing when a track is loaded. */
+    fun miniPlayerOpensNowPlaying(hasMedia: Boolean): Boolean = hasMedia
+
+    fun afterMiniPlayerTap(npOpen: Boolean, hasMedia: Boolean): Boolean =
+        if (miniPlayerOpensNowPlaying(hasMedia)) true else npOpen
+
+    fun overlayAfterMiniPlayerTap(
+        hasMedia: Boolean,
+        windowWidthDp: Float,
+        npOpen: Boolean = false,
+    ): Boolean = overlayWanted(afterMiniPlayerTap(npOpen, hasMedia), hasMedia, windowWidthDp)
+
     fun nowPlayingWide(windowWidthDp: Float): Boolean =
         finite(windowWidthDp) >= WIDE_NOW_PLAYING_MIN_DP
 
@@ -92,6 +104,10 @@ object NowPlayingMotion {
 
     fun dismissKeepsOverlayUntilSettled(visible: Boolean, progress: Float): Boolean =
         visible || clampProgress(progress) > 0.001f
+
+    /** Closed sheets must not keep a full-screen hit target over the mini-player. */
+    fun overlayInteractive(wanted: Boolean, visible: Boolean, progress: Float): Boolean =
+        (wanted || visible) && clampProgress(progress) > BACK_ENABLE_PROGRESS
 
     /** Cover art edge in dp. Never negative, even if the pane measures 0. */
     fun coverEdgeDp(maxWidthDp: Float, artCapDp: Float): Float {

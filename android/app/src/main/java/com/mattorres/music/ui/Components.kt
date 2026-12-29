@@ -458,14 +458,15 @@ fun MiniPlayer(vm: PlayerViewModel, onOpen: () -> Unit) {
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .height(62.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.95f), Elev))),
+            .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.95f), Elev)))
+            .songRowPress(onClick = onOpen),
     ) {
         Box(Modifier.fillMaxWidth().height(2.dp).background(Ink.copy(alpha = 0.28f))) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(YtRed))
         }
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.weight(1f).fillMaxHeight().songRowPress(onClick = onOpen).padding(start = 8.dp),
+                Modifier.weight(1f).fillMaxHeight().padding(start = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Cover(song, now.title.ifBlank { "Music" }, Modifier.size(44.dp), corner = 6.dp)

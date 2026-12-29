@@ -14,10 +14,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.mattorres.music.data.AppPrefs
+import com.mattorres.music.data.AutoQueue
 import com.mattorres.music.data.LibraryCache
 import com.mattorres.music.data.LibraryIndex
 import com.mattorres.music.data.LibraryRepository
@@ -26,6 +28,7 @@ import com.mattorres.music.data.PlayCountBook
 import com.mattorres.music.data.PlayCountStore
 import com.mattorres.music.data.PlayCountTracker
 import com.mattorres.music.data.Playlist
+import com.mattorres.music.data.QueueOrder
 import com.mattorres.music.data.SafeCollections
 import com.mattorres.music.data.ScanSupport
 import com.mattorres.music.data.Song
@@ -35,7 +38,6 @@ import com.mattorres.music.playback.PlaybackEngine
 import com.mattorres.music.playback.PlayerRecovery
 import com.mattorres.music.playback.toMediaItem
 import java.util.UUID
-import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -125,6 +127,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     var sort by mutableStateOf(prefs.sort)
     var query by mutableStateOf("")
     var npOpen by mutableStateOf(false)
+    var npRequest by mutableIntStateOf(0)
+        private set
     var snack by mutableStateOf<String?>(null)
         private set
     var playRevision by mutableIntStateOf(0)
@@ -497,19 +501,34 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun play(songs: List<Song>, startId: String?, shuffle: Boolean) {
-        if (songs.isEmpty()) return
-        val start = if (shuffle) {
-            Random.nextInt(songs.size)
-        } else {
-            songs.indexOfFirst { it.id == startId }.let { if (it < 0) 0 else it }
-        }
+        if (songs.isEmpty() && library.songs.isEmpty()) return
+        val plan = AutoQueue.build(
+            context = songs,
+            startId = startId,
+            shuffle = shuffle,
+            library = library.songs,
+            maxUpcoming = if (shuffle) library.songs.size.coerceAtLeast(AutoQueue.MAX_UPCOMING) else AutoQueue.MAX_UPCOMING,
+        )
+        if (plan.queue.isEmpty()) return
         val current = readyPlayer() ?: return
-        startPlayback(current, songs, start, shuffle)
-        npOpen = true
+        startPlayback(current, plan.queue, plan.startIndex, shuffle)
+        publish()
+        openNowPlaying()
     }
 
     fun shuffleAll() {
         play(library.songs, null, true)
+    }
+
+    fun openNowPlaying() {
+        val loaded = now.hasMedia || (player?.mediaItemCount ?: 0) > 0
+        if (!loaded) return
+        npOpen = true
+        npRequest += 1
+    }
+
+    fun closeNowPlaying() {
+        npOpen = false
     }
 
     fun playNext(song: Song) {
@@ -650,8 +669,20 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val meta = item?.mediaMetadata
         val count = current.mediaItemCount.coerceAtLeast(0)
         val currentIndex = current.currentMediaItemIndex
-        val upcoming = SafeCollections.upcomingRange(currentIndex, count)
-        val queue = SafeCollections.arrayList<QueueRow>(SafeCollections.upcomingCapacity(currentIndex, count))
+        val timeline = current.currentTimeline
+        val upcoming = QueueOrder.upcomingIndices(
+            currentIndex = currentIndex,
+            mediaItemCount = count,
+            shuffleModeEnabled = current.shuffleModeEnabled,
+        ) { from ->
+            if (timeline.isEmpty) {
+                -1
+            } else {
+                val next = timeline.getNextWindowIndex(from, current.repeatMode, current.shuffleModeEnabled)
+                if (next == C.INDEX_UNSET) -1 else next
+            }
+        }
+        val queue = SafeCollections.arrayList<QueueRow>(upcoming.size)
         for (i in upcoming) {
             val media = current.getMediaItemAt(i)
             queue += QueueRow(
@@ -671,7 +702,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             shuffle = current.shuffleModeEnabled,
             repeat = current.repeatMode,
             queue = queue,
-            queueLeft = if (count <= 0) 0 else (count - SafeCollections.boundedIndex(currentIndex, count) - 1).coerceAtLeast(0),
+            queueLeft = if (count <= 0) 0 else upcoming.size.let { shown ->
+                if (current.shuffleModeEnabled) shown else (count - SafeCollections.boundedIndex(currentIndex, count) - 1).coerceAtLeast(0)
+            },
         )
     }
 

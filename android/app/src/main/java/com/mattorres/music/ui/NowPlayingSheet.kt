@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -49,11 +50,12 @@ fun NowPlayingOverlay(
     wide: Boolean,
     viewport: Dp,
     onMenu: () -> Unit,
+    openRequest: Int = 0,
 ) {
     val scope = rememberCoroutineScope()
     var heightPx by remember { mutableFloatStateOf(1f) }
 
-    LaunchedEffect(wanted) {
+    LaunchedEffect(wanted, openRequest) {
         try {
             if (wanted) {
                 sheet.visible = true
@@ -80,7 +82,7 @@ fun NowPlayingOverlay(
                 sheet.progress.snapTo(NowPlayingMotion.clampProgress(1f - back))
             }
             sheet.dragging = false
-            vm.npOpen = false
+            vm.closeNowPlaying()
         } catch (cancelled: CancellationException) {
             sheet.dragging = false
             if (wanted && sheet.visible) {
@@ -94,14 +96,14 @@ fun NowPlayingOverlay(
 
     val progress = NowPlayingMotion.clampProgress(sheet.progress.value)
     val dismiss: () -> Unit = {
-        vm.npOpen = false
+        vm.closeNowPlaying()
     }
 
     fun settle(velocityY: Float) {
         scope.launch {
             sheet.dragging = false
             if (NowPlayingMotion.shouldCollapse(sheet.progress.value, velocityY)) {
-                vm.npOpen = false
+                vm.closeNowPlaying()
             } else if (wanted) {
                 runCatching { sheet.progress.animateTo(1f, SheetSpring) }
             }
@@ -148,10 +150,12 @@ fun NowPlayingOverlay(
     }
 
     val corner = NowPlayingMotion.sheetCornerDp(progress).dp
+    val interactive = NowPlayingMotion.overlayInteractive(wanted, sheet.visible, progress)
     Box(
         Modifier
             .fillMaxSize()
-            .nestedScroll(nested),
+            .clipToBounds()
+            .then(if (interactive) Modifier.nestedScroll(nested) else Modifier),
     ) {
         Box(
             Modifier
