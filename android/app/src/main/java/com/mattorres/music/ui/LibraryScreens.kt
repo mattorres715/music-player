@@ -155,11 +155,13 @@ fun LibraryScreen(
         if (vm.library.scanning) {
             LinearProgressIndicator(Modifier.fillMaxWidth(), color = YtRed, trackColor = Color.Transparent)
         }
-        when (vm.chip) {
-            "artists" -> ArtistGrid(vm, pane)
-            "folders" -> FolderGrid(vm, pane)
-            "playlists" -> PlaylistIndex(vm, onCreate)
-            else -> SongIndex(vm, pane, onMenu, onAllow, onPick)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (vm.chip) {
+                "artists" -> ArtistGrid(vm, pane)
+                "folders" -> FolderGrid(vm, pane)
+                "playlists" -> PlaylistIndex(vm, onCreate)
+                else -> SongIndex(vm, pane, onMenu, onAllow, onPick)
+            }
         }
     }
 }
@@ -179,7 +181,7 @@ private fun SongIndex(vm: PlayerViewModel, pane: Pane, onMenu: (Song) -> Unit, o
             Spacer(Modifier.weight(1f))
             Text("Shuffle", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.clickable { vm.shuffleAll() }.padding(8.dp))
         }
-        LazyVerticalGrid(columns = GridCells.Adaptive(340.dp), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
+        LazyVerticalGrid(columns = GridCells.Adaptive(340.dp), modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 18.dp)) {
             items(songs, key = { it.id }) { song ->
                 SongRow(song, vm.library.index.show(song), song.id == vm.now.songId, vm.now.playing, {
                     vm.play(songs, song.id, false)
@@ -464,7 +466,7 @@ fun SettingsScreen(vm: PlayerViewModel, onAllow: () -> Unit, onPick: () -> Unit,
             )
             Spacer(Modifier.height(8.dp))
             Pill("Allow background playback", false, onBattery)
-            Text("Music v11", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
+            Text("Music v13", color = Faint, fontSize = 13.sp, modifier = Modifier.padding(top = 28.dp, bottom = 24.dp))
         }
     }
 }
