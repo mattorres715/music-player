@@ -119,33 +119,34 @@ class LibraryRepository(private val context: Context) {
 
         val out = ArrayList<Song>()
         context.contentResolver.query(collection, columns.toTypedArray(), null, null, null)?.use { cursor ->
-            val iId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val iTitle = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val iArtist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-            val iAlbum = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-            val iName = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-            val iDuration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-            val iAlbumId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-            val iTrack = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
-            val iYear = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
-            val iAdded = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-            val iSize = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
-            val iMime = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
-            val iMusic = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_MUSIC)
-            val iRelative = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
-            val iData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-            val iVolume = cursor.getColumnIndex(MediaStore.Audio.Media.VOLUME_NAME)
-            val iAlbumArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
+            val iId = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media._ID))
+            val iTitle = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.TITLE))
+            val iArtist = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST))
+            val iAlbum = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM))
+            val iName = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME))
+            val iDuration = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.DURATION))
+            val iAlbumId = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID))
+            val iTrack = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.TRACK))
+            val iYear = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.YEAR))
+            val iAdded = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED))
+            val iSize = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.SIZE))
+            val iMime = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE))
+            val iMusic = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC))
+            if (iId < 0 || iName < 0) return@use
+            val iRelative = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH))
+            val iData = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.DATA))
+            val iVolume = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.VOLUME_NAME))
+            val iAlbumArtist = SafeCollections.columnOrMissing(cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST))
             while (cursor.moveToNext()) {
                 try {
-                    val name = cursor.getString(iName) ?: ""
-                    val mime = cursor.getString(iMime) ?: ""
+                    val name = if (iName >= 0) cursor.getString(iName) ?: "" else ""
+                    val mime = if (iMime >= 0) cursor.getString(iMime) ?: "" else ""
                     val relative = when {
                         iRelative >= 0 -> cursor.getString(iRelative) ?: ""
                         iData >= 0 -> relativeFromData(cursor.getString(iData) ?: "")
                         else -> ""
                     }
-                    val isMusic = cursor.getInt(iMusic) != 0
+                    val isMusic = iMusic >= 0 && cursor.getInt(iMusic) != 0
                     if (!ScanSupport.keepMediaStoreTrack(isMusic, relative, name, mime)) continue
                     val id = cursor.getLong(iId)
                     val volume = if (iVolume >= 0) cursor.getString(iVolume) else null
@@ -154,18 +155,18 @@ class LibraryRepository(private val context: Context) {
                     } else {
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                     }
-                    val trackRaw = cursor.getInt(iTrack)
-                    val year = cursor.getInt(iYear)
-                    val added = cursor.getLong(iAdded)
+                    val trackRaw = if (iTrack >= 0) cursor.getInt(iTrack) else 0
+                    val year = if (iYear >= 0) cursor.getInt(iYear) else 0
+                    val added = if (iAdded >= 0) cursor.getLong(iAdded) else 0L
                     val (folderKey, folderName) = folderFromRelative(relative)
-                    val title = cursor.getString(iTitle)?.takeIf { it.isNotBlank() }
+                    val title = (if (iTitle >= 0) cursor.getString(iTitle) else null)?.takeIf { it.isNotBlank() }
                         ?: name.substringBeforeLast('.', name)
                     out += Song(
                         id = "ms:$id",
                         uri = android.content.ContentUris.withAppendedId(base, id).toString(),
                         title = title,
-                        artist = TitleCleaner.canonicalArtist(cursor.getString(iArtist)),
-                        album = TitleCleaner.canonicalAlbum(cursor.getString(iAlbum)),
+                        artist = TitleCleaner.canonicalArtist(if (iArtist >= 0) cursor.getString(iArtist) else null),
+                        album = TitleCleaner.canonicalAlbum(if (iAlbum >= 0) cursor.getString(iAlbum) else null),
                         albumArtist = if (iAlbumArtist >= 0) {
                             TitleCleaner.canonicalArtist(cursor.getString(iAlbumArtist)).let {
                                 if (it == "Unknown artist") "" else it
@@ -176,13 +177,13 @@ class LibraryRepository(private val context: Context) {
                         filename = name.ifBlank { title },
                         folderKey = folderKey,
                         folderName = folderName,
-                        durationMs = cursor.getLong(iDuration).coerceAtLeast(0),
-                        albumId = cursor.getLong(iAlbumId),
+                        durationMs = if (iDuration >= 0) cursor.getLong(iDuration).coerceAtLeast(0) else 0L,
+                        albumId = if (iAlbumId >= 0) cursor.getLong(iAlbumId) else 0L,
                         track = if (trackRaw > 0) trackRaw % 1000 else 0,
                         disc = if (trackRaw >= 1000) trackRaw / 1000 else 0,
                         year = if (year > 0) year.toString() else "",
                         addedAt = if (added in 1..9_999_999_999L) added * 1000 else added,
-                        sizeBytes = cursor.getLong(iSize).coerceAtLeast(0),
+                        sizeBytes = if (iSize >= 0) cursor.getLong(iSize).coerceAtLeast(0) else 0L,
                     )
                 } catch (_: Exception) {
                     // One bad MediaStore row must not drop the rest of the library.
@@ -215,11 +216,11 @@ class LibraryRepository(private val context: Context) {
                     null,
                     null,
                 )?.use { cursor ->
-                    val iId = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val iName = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val iMime = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    val iSize = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                    val iModified = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val iId = SafeCollections.columnOrMissing(cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID))
+                    val iName = SafeCollections.columnOrMissing(cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME))
+                    val iMime = SafeCollections.columnOrMissing(cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE))
+                    val iSize = SafeCollections.columnOrMissing(cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE))
+                    val iModified = SafeCollections.columnOrMissing(cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED))
                     while (cursor.moveToNext()) {
                         try {
                             if (iId < 0) continue

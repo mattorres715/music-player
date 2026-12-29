@@ -56,11 +56,12 @@ class LibraryIndex(
 
         fun build(songs: List<Song>, clean: Boolean): LibraryIndex {
             val collator = Collator.getInstance(Locale.getDefault()).apply { strength = Collator.PRIMARY }
-            val byId = LinkedHashMap<String, Song>(songs.size)
-            val shown = HashMap<String, DisplayFields>(songs.size)
+            val cap = SafeCollections.hashMapCapacity(songs.size)
+            val byId = LinkedHashMap<String, Song>(cap)
+            val shown = HashMap<String, DisplayFields>(cap)
             val albumAcc = LinkedHashMap<String, AlbumAcc>()
             val artistAcc = LinkedHashMap<String, ArtistAcc>()
-            val songAlbumKey = HashMap<String, String>(songs.size)
+            val songAlbumKey = HashMap<String, String>(cap)
             val folderAcc = LinkedHashMap<String, MutableList<Song>>()
 
             for (song in songs) {

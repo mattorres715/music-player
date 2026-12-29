@@ -146,7 +146,9 @@ object ArtworkLoader {
     private fun trim(dir: File) {
         val files = dir.listFiles() ?: return
         if (files.size <= 180) return
-        files.sortedBy { it.lastModified() }.take(files.size - 140).forEach { it.delete() }
+        val extra = (files.size - 140).coerceAtLeast(0)
+        if (extra == 0) return
+        files.sortedBy { it.lastModified() }.take(extra).forEach { it.delete() }
     }
 
     private fun hash(value: String): String {
